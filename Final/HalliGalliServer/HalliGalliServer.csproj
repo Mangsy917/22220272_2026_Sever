@@ -4,8 +4,8 @@
     <TargetFramework>net8.0</TargetFramework>
     <ImplicitUsings>disable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <RootNamespace>BattleArenaServer</RootNamespace>
-    <AssemblyName>BattleArenaServer</AssemblyName>
+    <RootNamespace>HalliGalliServer</RootNamespace>
+    <AssemblyName>HalliGalliServer</AssemblyName>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />

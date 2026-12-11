@@ -4,7 +4,7 @@ using System.Threading.Tasks;
 using MySqlConnector;
 using Newtonsoft.Json;
 
-namespace BattleArenaServer
+namespace HalliGalliServer
 {
     /// <summary>
     /// ═══════════════════════════════════════════════

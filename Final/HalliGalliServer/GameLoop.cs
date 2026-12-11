@@ -4,7 +4,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 
-namespace BattleArenaServer
+namespace HalliGalliServer
 {
     /// <summary>
     /// 틱 루프 — 33ms 마다 대기열에 쌓인 벨과 뒤집기를 도착한 순서대로 처리합니다

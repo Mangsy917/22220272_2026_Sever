@@ -1,6 +1,6 @@
 using System.Collections.Generic;
 
-namespace BattleArenaServer
+namespace HalliGalliServer
 {
     /// <summary>
     /// 방 하나 — GameServer 의 _roomLock 안에서만 읽고 씁니다

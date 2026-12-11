@@ -2,7 +2,7 @@ using System.Collections.Generic;
 using System.Threading.Tasks;
 using MySqlConnector;
 
-namespace BattleArenaServer
+namespace HalliGalliServer
 {
     /// <summary>
     /// ═══════════════════════════════════════════════

@@ -7,7 +7,7 @@ using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace BattleArenaServer
+namespace HalliGalliServer
 {
     /// <summary>
     /// 할리갈리 게임 서버

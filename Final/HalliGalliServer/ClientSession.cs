@@ -5,7 +5,7 @@ using System.Net.Sockets;
 using System.Threading.Tasks;
 using Newtonsoft.Json;
 
-namespace BattleArenaServer
+namespace HalliGalliServer
 {
     /// <summary>
     /// 클라이언트 한 명과의 연결을 담당

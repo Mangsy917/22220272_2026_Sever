@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 
-namespace BattleArenaServer
+namespace HalliGalliServer
 {
     /// <summary>카드 한 장 — 값은 전부 DB(card_types · fruits)에서 옵니다</summary>
     public record Card(int FruitId, int Count, string Symbol, string Color);

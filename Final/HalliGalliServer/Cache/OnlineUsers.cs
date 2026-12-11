@@ -5,7 +5,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using StackExchange.Redis;
 
-namespace BattleArenaServer
+namespace HalliGalliServer
 {
     /// <summary>
     /// 접속 중인 아이디 — 중복 로그인 확인 (Redis Set hg:online)

@@ -4,7 +4,7 @@ using System.Diagnostics;
 using System.Threading.Tasks;
 using StackExchange.Redis;
 
-namespace BattleArenaServer
+namespace HalliGalliServer
 {
     /// <summary>
     /// ═══════════════════════════════════════════════

@@ -5,7 +5,7 @@ using System.Threading.Tasks;
 using MongoDB.Driver;
 using MySqlConnector;
 
-namespace BattleArenaServer
+namespace HalliGalliServer
 {
     /// <summary>
     /// ═══════════════════════════════════════════════

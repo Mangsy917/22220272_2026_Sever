@@ -4,7 +4,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using MySqlConnector;
 
-namespace BattleArenaServer
+namespace HalliGalliServer
 {
     /// <summary>판 결과 중 한 사람 몫 (match_results 한 줄)</summary>
     public class MatchEntry

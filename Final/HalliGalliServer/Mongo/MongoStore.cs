@@ -3,7 +3,7 @@ using System.Threading.Tasks;
 using MongoDB.Bson;
 using MongoDB.Driver;
 
-namespace BattleArenaServer
+namespace HalliGalliServer
 {
     /// <summary>
     /// MongoDB 연결 — 판 기록(match_logs) 전용

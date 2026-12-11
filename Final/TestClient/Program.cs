@@ -5,7 +5,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using System.Threading.Tasks;
-using BattleArenaServer;
+using HalliGalliServer;
 using Newtonsoft.Json;
 
 namespace TestClient

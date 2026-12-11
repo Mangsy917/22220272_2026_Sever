@@ -1,6 +1,6 @@
 using System.Collections.Generic;
 
-namespace BattleArenaServer
+namespace HalliGalliServer
 {
     // ★ 이 파일은 TestClient 프로젝트에도 링크되어 같이 컴파일됩니다.
     //   패킷을 고치면 서버와 클라이언트에 동시에 반영됩니다.

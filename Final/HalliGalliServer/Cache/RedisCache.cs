@@ -2,7 +2,7 @@ using System;
 using System.Threading.Tasks;
 using StackExchange.Redis;
 
-namespace BattleArenaServer
+namespace HalliGalliServer
 {
     /// <summary>
     /// ═══════════════════════════════════════════════
@@ -39,7 +39,7 @@ namespace BattleArenaServer
 
         public static async Task<bool> ConnectAsync()
         {
-            string config = BattleArenaServer.Db.RedisConfig;
+            string config = HalliGalliServer.Db.RedisConfig;
             if (config.Length == 0)
             {
                 Console.ForegroundColor = ConsoleColor.Yellow;

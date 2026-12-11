@@ -2,7 +2,7 @@ using System.Collections.Generic;
 using System.Threading.Tasks;
 using MySqlConnector;
 
-namespace BattleArenaServer
+namespace HalliGalliServer
 {
     /// <summary>card_types · fruits 테이블을 다루는 곳</summary>
     public static class CardRepository

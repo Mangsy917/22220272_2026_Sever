@@ -1,7 +1,7 @@
 using System.Threading.Tasks;
 using MongoDB.Driver;
 
-namespace BattleArenaServer
+namespace HalliGalliServer
 {
     /// <summary>
     /// match_logs 컬렉션을 다루는 곳
