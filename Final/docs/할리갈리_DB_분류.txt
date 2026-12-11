@@ -5,7 +5,7 @@
   3. 2명 이상 시작 / 4명 초과 차단     서버 메모리 (저장 안 함)
   4. 게임 진행 (카드 · 종 판정)        서버 메모리 + MySQL 카드 규칙
   5. 카드 0장 → 종료, 1위 산정         서버 메모리
-  6. 우승자 아이디 결과 저장           MySQL   matches · players.wins
+  6. 우승자 아이디 결과 저장           MySQL   matches · match_results · players.wins
   (보조) 판 결과 한 줄 기록            MongoDB match_logs
 
 
@@ -58,18 +58,22 @@
 
 
 ----------------------------------------------------------------------
-4. 판 결과  ->  MySQL  (matches)          README 6번
+4. 판 결과  ->  MySQL  (matches · match_results)          README 6번
 ----------------------------------------------------------------------
   들어갈 내용
-    PK  id             판 번호
-    FK  winner_id      우승자 (players.id)
-        player_count   참가 인원 (2~4)
-        ended_at       끝난 시각
+    matches         PK  id             판 번호
+                        player_count   참가 인원 (2~4)
+                        ended_at       끝난 시각
+    match_results   PK  match_id       판 번호 (matches.id)
+                    PK  player_id      플레이어 (players.id)
+                        cards_left     끝났을 때 남은 카드 수
+                        ranking        등수 (장수가 같으면 공동 등수)
 
   하는 일
-    판이 끝나면 우승자 아이디를 저장합니다.
-    matches 추가 + players.wins + 1 을 한 트랜잭션으로 처리합니다.
-    (둘 중 하나만 저장되는 일이 없게)
+    판이 끝나면 저장 큐에 넣고, 작업자가 아래를 한 트랜잭션으로 저장합니다.
+      matches 1줄 + match_results 인원수만큼 + 1등 모두 players.wins + 1
+    (일부만 저장되는 일이 없게. 검산은 sql/check.sql)
+    공동 1등은 모두 우승이라, 우승 횟수 합계가 판 수보다 클 수 있습니다.
 
   MySQL에 넣는 이유
     "누가 이겼나" 는 결과의 원본이라 트랜잭션이 필요합니다.

@@ -28,9 +28,6 @@ namespace BattleArenaServer
         public const int ROOM_LIST      = 56;
         public const int ROOM_STATE     = 57;
         public const int LOGOUT_RESULT  = 58;
-
-        // ── 배틀아레나 : SaveQueue 를 할리갈리로 바꿀 때 같이 지웁니다 ──
-        public const int CHAT_ECHO = 12;
     }
 
     // ═══════════════════════════════════════
@@ -213,18 +210,5 @@ namespace BattleArenaServer
     {
         public int                Type    { get; set; } = PacketType.GAME_RESULT;
         public List<PlayerResult> Players { get; set; } = new List<PlayerResult>();   // 등수 순서
-    }
-
-    // ═══════════════════════════════════════
-    // 배틀아레나 — 지금은 실행되지 않습니다
-    //   SaveQueue 가 아직 참조해서 남겨 둡니다.
-    //   그 파일을 할리갈리로 바꿀 때 같이 지웁니다.
-    // ═══════════════════════════════════════
-
-    public class ChatEchoPacket
-    {
-        public int    Type     { get; set; } = PacketType.CHAT_ECHO;
-        public string Nickname { get; set; } = "";
-        public string Message  { get; set; } = "";
     }
 }

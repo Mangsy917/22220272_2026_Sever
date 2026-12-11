@@ -289,9 +289,12 @@ namespace TestClient
                     var state = JsonConvert.DeserializeObject<RoomStatePacket>(json)!;
                     lock (_consoleLock)
                     {
-                        _room = state;
-                        _cards = new CardCountsPacket();      // 지난 판의 카드는 남기지 않습니다
-                        _opened.Clear();
+                        if (state.Started && !_room.Started)      // 새 판 — 지난 판의 카드는 남기지 않습니다
+                        {
+                            _cards = new CardCountsPacket();
+                            _opened.Clear();
+                        }
+                        _room = state;      // 게임 중에도 옵니다 (판 저장이 끝나 우승 횟수가 바뀌었을 때)
                         ShowScreen(state.Started ? Screen.Game : Screen.Room);
                     }
                     break;
@@ -411,7 +414,7 @@ namespace TestClient
             {
                 string mark = p.IsHost ? "[방장]" : p.IsReady ? "[준비]" : "[대기]";
                 ConsoleColor color = p.IsHost ? ConsoleColor.Magenta : p.IsReady ? ConsoleColor.Green : ConsoleColor.Gray;
-                Print($"  {mark} {p.Nickname}{(p.PlayerId == _myId ? " (나)" : "")}", color);
+                Print($"  {mark} {p.Nickname}{(p.PlayerId == _myId ? " (나)" : "")}  ({p.Wins}회 승리)", color);
             }
         }
 

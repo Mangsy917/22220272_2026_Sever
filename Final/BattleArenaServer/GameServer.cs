@@ -90,6 +90,7 @@ namespace BattleArenaServer
             Console.WriteLine($"[TCP] 포트 {PORT}번에서 접속을 기다립니다...");
 
             _ = Loop.RunAsync();
+            _ = _saveQueue.RunAsync();
             _ = ConsoleCommandLoopAsync();
 
             // ── 4단계 : 접속 받기 (Accept) 무한 반복 ──
@@ -128,14 +129,11 @@ namespace BattleArenaServer
         }
 
         /// <summary>
-        /// 판 저장 · 랭킹 · MongoDB 연결 — 아직 부르지 않습니다
+        /// 랭킹 · MongoDB 연결 — 아직 부르지 않습니다
         /// 연결할 때 StartAsync 의 Redis 연결 다음에서 await 하면 됩니다.
         /// </summary>
         private async Task ConnectDatabasesAsync()
         {
-            // ── 8주차 : 저장 작업자 시작 ──
-            _ = _saveQueue.RunAsync();
-
             // ── 9주차 : 랭킹이 비어 있으면 MySQL 에서 채우기 ──
             await RankingCache.EnsureFilledAsync("서버 시작");
 
@@ -621,12 +619,42 @@ namespace BattleArenaServer
             };
             Console.WriteLine($"[방 {room.Id}] 게임 끝 — {string.Join(" · ", result.Players.Select(r => $"{r.Rank}등 {r.Nickname} {r.Count}장"))}");
 
+            // 저장은 기다리지 않습니다. 이 함수는 틱 루프 안이라 기다리면 모든 방이 멈춥니다
+            _saveQueue.Enqueue(new MatchRecord
+            {
+                EndedAt = DateTime.Now,
+                Entries = room.Players.Select(p => new MatchEntry
+                {
+                    PlayerId  = p.DbPlayerId,
+                    Nickname  = p.Nickname,
+                    CardsLeft = game.CountOf(p.PlayerId),
+                    Ranking   = game.RankOf(p.PlayerId),
+                }).ToList(),
+            });
+
             room.Game = null;
             foreach (var p in room.Players) p.IsReady = false;
 
             // 대기실로 바뀐 다음에 결과를 보내야 결과가 대기실 화면에 남습니다
             SendRoomChanged(room);
             foreach (var p in room.Players) _ = p.SendAsync(result);
+        }
+
+        /// <summary>저장이 끝난 판의 우승 횟수를 화면에 바로 반영합니다 (저장 큐가 부릅니다)</summary>
+        public void UpdateWins(MatchRecord match)
+        {
+            lock (_roomLock)
+            {
+                var rooms = new HashSet<Room>();
+                foreach (MatchEntry e in match.Entries)
+                {
+                    ClientSession? s = FindSessionByDbId(e.PlayerId);
+                    if (s == null) continue;      // 그사이 나감 — 다음 로그인 때 DB 에서 읽습니다
+                    s.Wins = e.Wins;
+                    if (s.Room != null) rooms.Add(s.Room);
+                }
+                foreach (Room room in rooms) SendRoomChanged(room);
+            }
         }
 
         // ── 보내기 (전부 _roomLock 안에서 부릅니다) ──

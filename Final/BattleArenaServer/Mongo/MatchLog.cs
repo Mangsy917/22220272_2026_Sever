@@ -40,25 +40,6 @@ namespace BattleArenaServer
         [BsonElement("ended_at")]    public DateTime        EndedAt   { get; set; }
         [BsonElement("players")]     public List<LogPlayer> Players   { get; set; } = new List<LogPlayer>();
         [BsonElement("events")]      public List<LogEvent>  Events    { get; set; } = new List<LogEvent>();
-
-        /// <summary>저장 큐의 MatchRecord + MySQL 판 번호 → 판 로그 문서 (완성본)</summary>
-        public static MatchLog From(MatchRecord m, long matchId) => new MatchLog
-        {
-            MatchId   = matchId,
-            RoundNo   = m.RoundNo,
-            StartedAt = m.StartedAt.ToUniversalTime(),
-            EndedAt   = m.EndedAt.ToUniversalTime(),
-            Players   = m.Entries.Select(e => new LogPlayer
-            {
-                DbId = e.PlayerId, Nickname = e.Nickname, Score = e.Score,
-                Ranking = e.Ranking, Coins = e.Coins, Gems = e.Gems,
-            }).ToList(),
-            Events    = m.Events.Select(e => new LogEvent
-            {
-                T = e.T, Type = e.Type, Who = e.Who,
-                Item = e.Item, Points = e.Points, X = e.X, Y = e.Y, Score = e.Score,
-            }).ToList(),
-        };
     }
 
     [BsonIgnoreExtraElements]

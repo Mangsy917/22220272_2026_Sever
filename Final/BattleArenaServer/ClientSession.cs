@@ -39,7 +39,7 @@ namespace BattleArenaServer
         public int DbPlayerId { get; set; }
 
         /// <summary>우승 횟수 — 로그인할 때 DB players.wins 에서 읽습니다</summary>
-        public int Wins { get; private set; }
+        public int Wins { get; set; }      // 로그인 뒤로는 GameServer 의 방 잠금 안에서만 바꿉니다
 
         /// <summary>닉네임 최대 길이 — players.nickname VARCHAR(20) 과 같아야 합니다</summary>
         public const int MAX_NICKNAME = 20;

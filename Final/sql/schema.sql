@@ -34,14 +34,28 @@ CREATE TABLE players (
 );
 
 
--- ── 4. 판 결과 (README 6번 우승자 저장) ─────────────────────
+-- ── 4. 판 (README 6번 결과 저장) ────────────────────────────
 CREATE TABLE matches (
     id            BIGINT    AUTO_INCREMENT PRIMARY KEY,
-    winner_id     INT       NOT NULL,
     player_count  INT       NOT NULL,
     ended_at      DATETIME  NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    CONSTRAINT ck_player_count CHECK (player_count BETWEEN 2 AND 4),
-    CONSTRAINT fk_match_winner FOREIGN KEY (winner_id) REFERENCES players(id)
+    CONSTRAINT ck_player_count CHECK (player_count BETWEEN 2 AND 4)
+);
+
+
+-- ── 4-1. 판마다 각자의 결과 (공동 1등이면 ranking 1 이 여러 줄) ──
+--   판이 끝나면 matches 1줄 + match_results 인원수만큼 + 1등 players.wins + 1 을
+--   한 트랜잭션으로 저장합니다. 맞는지는 sql/check.sql 로 확인합니다.
+CREATE TABLE match_results (
+    match_id    BIGINT  NOT NULL,
+    player_id   INT     NOT NULL,
+    cards_left  INT     NOT NULL,
+    ranking     INT     NOT NULL,
+    PRIMARY KEY (match_id, player_id),                    -- 한 판에 한 사람은 한 줄
+    CONSTRAINT fk_result_match  FOREIGN KEY (match_id) REFERENCES matches(id),
+    CONSTRAINT fk_result_player FOREIGN KEY (player_id) REFERENCES players(id),
+    CONSTRAINT ck_result_cards CHECK (cards_left >= 0),
+    CONSTRAINT ck_result_rank  CHECK (ranking BETWEEN 1 AND 4)
 );
 
 
