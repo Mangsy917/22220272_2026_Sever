@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Linq;
 using System.Net;
 using System.Net.Sockets;
 using System.Threading;
@@ -8,21 +10,11 @@ using System.Threading.Tasks;
 namespace BattleArenaServer
 {
     /// <summary>
-    /// 배틀아레나 게임 서버
+    /// 할리갈리 게임 서버
     ///
-    /// ═══════════════════════════════════════════════
-    /// [3주차 — TICKET-002]
-    /// "클라팀이 접속 테스트를 원합니다"
+    ///   접속 → 로그인 → 로비(방 목록) → 방 → 전원 준비 → 방장이 게임 시작
     ///
-    /// 오늘 하는 것:
-    ///   - 서버 열기 (포트 7777)
-    ///   - 클라이언트 접속 받기
-    ///   - 로그인 처리 (닉네임 받고 환영 메시지 보내기)
-    ///   - 입장/퇴장 알림 브로드캐스트
-    ///
-    /// 다음 주에 할 것:
-    ///   - 100명 동시 접속 처리 (async 개선)
-    /// ═══════════════════════════════════════════════
+    /// 카드 · 벨, DB 연결은 아직 없습니다.
     /// </summary>
     public class GameServer
     {
@@ -30,17 +22,21 @@ namespace BattleArenaServer
 
         private const int PORT = 7777;
 
+        /// <summary>방 목록이 콘솔 한 화면에 들어가는 만큼만</summary>
+        private const int MAX_ROOMS = 10;
+
         private Socket? _listenSocket;
         private int _nextPlayerId = 0;
-
-        private GameLoop? _gameLoop;
-        private readonly System.Diagnostics.Stopwatch _uptime = new();
 
         // ── 8주차 추가 ──
         private readonly SaveQueue _saveQueue = new SaveQueue();
 
-        /// <summary>게임 루프 (ClientSession 이 판 정보를 물어볼 때 씀)</summary>
-        public GameLoop Loop => _gameLoop!;
+        // 로그인 · 방 입장 · 준비 · 퇴장은 여러 수신 루프에서 동시에 들어옵니다.
+        // "자리 있나 확인 → 입장" 사이에 끼어들지 못하게 이 잠금 안에서만 처리합니다.
+        // 보내기도 잠금 안에서 해야 받는 쪽에 순서대로 도착합니다.
+        private readonly object _roomLock = new object();
+        private readonly List<Room> _rooms = new List<Room>();
+        private int _nextRoomId = 0;
 
         // 접속 중인 클라이언트 목록
         // ConcurrentDictionary : 여러 쓰레드가 동시에 접근해도 안전한 사전
@@ -57,8 +53,52 @@ namespace BattleArenaServer
         public async Task StartAsync()
         {
             PrintBanner();
-            _uptime.Start();
 
+            // ── 1단계 : 소켓 만들기 ──
+            _listenSocket = new Socket(
+                AddressFamily.InterNetwork,  // IPv4
+                SocketType.Stream,           // TCP는 Stream
+                ProtocolType.Tcp);
+
+            // ── 2단계 : 주소에 묶기 (Bind) ──
+            // 0.0.0.0 = 이 컴퓨터의 모든 네트워크로 들어오는 연결을 받겠다
+            IPEndPoint endPoint = new IPEndPoint(IPAddress.Any, PORT);
+            _listenSocket.Bind(endPoint);
+
+            // ── 3단계 : 대기 시작 (Listen) ──
+            // 100 = 동시에 대기시킬 수 있는 접속 요청 수
+            _listenSocket.Listen(100);
+
+            Console.WriteLine($"[TCP] 포트 {PORT}번에서 접속을 기다립니다...");
+
+            _ = ConsoleCommandLoopAsync();
+
+            // ── 4단계 : 접속 받기 (Accept) 무한 반복 ──
+            while (true)
+            {
+                // 클라이언트가 접속할 때까지 여기서 대기
+                Socket clientSocket = await _listenSocket.AcceptAsync();
+
+                // 플레이어 ID 발급
+                int playerId = Interlocked.Increment(ref _nextPlayerId);
+
+                // 세션 만들고 목록에 추가
+                ClientSession session = new ClientSession(clientSocket, playerId);
+                _sessions.TryAdd(playerId, session);
+
+                Console.WriteLine($"[현재 접속자] {_sessions.Count}명");
+
+                // 이 클라이언트 전용 처리를 시작 (기다리지 않고 바로 다음 접속 받으러 감)
+                _ = session.RunAsync();
+            }
+        }
+
+        /// <summary>
+        /// DB 연결 — 아직 부르지 않습니다
+        /// 연결할 때 StartAsync 의 PrintBanner() 다음에서 await 하면 됩니다.
+        /// </summary>
+        private async Task ConnectDatabasesAsync()
+        {
             // ── 8주차 : DB 확인 → 저장 작업자 시작 ──
             //   DB 가 없어도 서버는 뜹니다. 게임은 되고 저장만 안 됩니다.
             await Db.CheckAsync();
@@ -89,97 +129,6 @@ namespace BattleArenaServer
             catch (NotImplementedException ex)
             {
                 Console.WriteLine($"[Mongo] {ex.Message} 이 아직 비어 있습니다. MongoDB 없이 시작합니다.");
-            }
-
-            // ── 1단계 : 소켓 만들기 ──
-            _listenSocket = new Socket(
-                AddressFamily.InterNetwork,  // IPv4
-                SocketType.Stream,           // TCP는 Stream
-                ProtocolType.Tcp);
-
-            // ── 2단계 : 주소에 묶기 (Bind) ──
-            // 0.0.0.0 = 이 컴퓨터의 모든 네트워크로 들어오는 연결을 받겠다
-            IPEndPoint endPoint = new IPEndPoint(IPAddress.Any, PORT);
-            _listenSocket.Bind(endPoint);
-
-            // ── 3단계 : 대기 시작 (Listen) ──
-            // 100 = 동시에 대기시킬 수 있는 접속 요청 수
-            _listenSocket.Listen(100);
-
-            Console.WriteLine($"[TCP] 포트 {PORT}번에서 접속을 기다립니다...");
-
-            // ── 5주차 추가 : UDP 서버도 같이 켭니다 ──
-            //
-            //   TCP 포트 7777 — 로그인, 채팅 (반드시 도착해야 함)
-            //   UDP 포트 7778 — 위치        (최신 값만 중요)
-            //
-            //   await를 붙이지 않습니다.
-            //   붙이면 UDP 루프에서 안 빠져나와서
-            //   아래 Accept로 못 갑니다.
-            // ── 6주차 : UDP 입출력과 게임 루프를 따로 띄웁니다 ──
-            //
-            //   UdpServer  받아서 큐에 넣기만
-            //   GameLoop   큐를 꺼내 판정하고 뿌리기
-            //
-            //   받는 쪽과 판정하는 쪽을 떼어놓는 것이
-            //   오늘 배우는 구조입니다.
-            var udpServer = new UdpServer();
-            _ = udpServer.StartAsync();
-
-            _gameLoop = new GameLoop(udpServer, _saveQueue);
-            _ = _gameLoop.RunAsync();
-
-            _ = StatsLoopAsync();
-            _ = ConsoleCommandLoopAsync();
-
-            // ── 4단계 : 접속 받기 (Accept) 무한 반복 ──
-            while (true)
-            {
-                // 클라이언트가 접속할 때까지 여기서 대기
-                Socket clientSocket = await _listenSocket.AcceptAsync();
-
-                // 플레이어 ID 발급
-                int playerId = Interlocked.Increment(ref _nextPlayerId);
-
-                // 세션 만들고 목록에 추가
-                ClientSession session = new ClientSession(clientSocket, playerId);
-                _sessions.TryAdd(playerId, session);
-
-                Console.WriteLine($"[현재 접속자] {_sessions.Count}명");
-
-                // 이 클라이언트 전용 처리를 시작 (기다리지 않고 바로 다음 접속 받으러 감)
-                _ = session.RunAsync();
-            }
-        }
-
-        // ═══════════════════════════════════════
-        // 상태 출력 — 2초마다
-        //
-        //   거부   검증에 걸린 입력 (위조 · 과도한 거리 · 지난 번호)
-        //   폐기   줄이 꽉 차서 버린 입력          ← 오늘의 새 지표
-        //
-        //   정상 클라이언트만 붙어 있으면 폐기는 0에 가깝습니다.
-        //   속도핵(예제 G 6번)을 돌리면 폐기 숫자가 수십씩 오릅니다.
-        //   "보내긴 보냈지만 서버가 안 써줬다" 는 뜻입니다.
-        // ═══════════════════════════════════════
-        private async Task StatsLoopAsync()
-        {
-            while (true)
-            {
-                await Task.Delay(2000);
-                if (_gameLoop == null) continue;
-
-                Console.WriteLine(
-                    (GameLoop.DefenseOff ? "[방어OFF] " : "") +
-                    $"[통계] t={_uptime.Elapsed.TotalSeconds,5:F0}s | " +
-                    $"접속 {_sessions.Count,3} | " +
-                    $"틱 {_gameLoop.Tick,6} | " +
-                    $"입력 {_gameLoop.InputCount,7} | " +
-                    $"거부 {_gameLoop.RejectCount,6} | " +
-                    $"폐기 {_gameLoop.DropCount,6} | " +
-                    $"아이템 {_gameLoop.ItemCount,2} | " +
-                    $"{_gameLoop.RoundNo}판 {(_gameLoop.InRound ? "진행" : "휴식")} {_gameLoop.RemainSeconds,2}s | " +
-                    $"저장 {_saveQueue.Saved} 실패 {_saveQueue.Failed} 대기 {_saveQueue.Pending}");
             }
         }
 
@@ -373,8 +322,211 @@ namespace BattleArenaServer
         // ═══════════════════════════════════════
         public void RemoveSession(int playerId)
         {
-            _sessions.TryRemove(playerId, out _);
-            Console.WriteLine($"[현재 접속자] {_sessions.Count}명");
+            lock (_roomLock)
+            {
+                if (!_sessions.TryRemove(playerId, out ClientSession? left)) return;
+                Console.WriteLine($"[현재 접속자] {_sessions.Count}명");
+
+                LeaveRoom(left);
+            }
+        }
+
+        // ═══════════════════════════════════════
+        // 로그인 → 로비
+        // ═══════════════════════════════════════
+
+        /// <summary>성공하면 null, 거부하면 이유를 돌려줍니다</summary>
+        public string? TryLogin(ClientSession session, string greeting)
+        {
+            lock (_roomLock)
+            {
+                // 대소문자를 구분하지 않는 건 MySQL players.nickname UNIQUE 와 맞춘 것입니다
+                if (_sessions.Values.Any(s => s.IsLoggedIn &&
+                        string.Equals(s.Nickname, session.Nickname, StringComparison.OrdinalIgnoreCase)))
+                    return $"{session.Nickname} 은(는) 이미 접속 중입니다.";
+
+                session.IsLoggedIn = true;
+                _ = session.SendAsync(new LoginResultPacket
+                {
+                    Success  = true,
+                    PlayerId = session.PlayerId,
+                    Nickname = session.Nickname,
+                    Message  = greeting,
+                });
+                _ = session.SendAsync(MakeRoomList());
+                return null;
+            }
+        }
+
+        // ═══════════════════════════════════════
+        // 방
+        // ═══════════════════════════════════════
+        public void CreateRoom(ClientSession session)
+        {
+            lock (_roomLock)
+            {
+                if (!session.IsLoggedIn || session.Room != null) return;
+
+                if (_rooms.Count >= MAX_ROOMS)
+                {
+                    SendSystem(session, $"방을 더 만들 수 없습니다. (최대 {MAX_ROOMS}개)");
+                    return;
+                }
+
+                var room = new Room(++_nextRoomId);
+                _rooms.Add(room);
+                EnterRoom(session, room);
+            }
+        }
+
+        public void JoinRoom(ClientSession session, int roomId)
+        {
+            lock (_roomLock)
+            {
+                if (!session.IsLoggedIn || session.Room != null) return;
+
+                Room? room = _rooms.Find(r => r.Id == roomId);
+                string? reason =
+                    room == null                             ? "없어진 방입니다." :
+                    room.Started                             ? "이미 게임이 진행 중인 방입니다." :
+                    room.Players.Count >= Room.MAX_PLAYERS   ? $"방이 가득 찼습니다. (최대 {Room.MAX_PLAYERS}명)" : null;
+
+                if (reason != null) SendSystem(session, reason);
+                else                EnterRoom(session, room!);
+            }
+        }
+
+        private void EnterRoom(ClientSession session, Room room)
+        {
+            room.Players.Add(session);
+            session.Room    = room;
+            session.IsReady = false;
+
+            Console.WriteLine($"[방 {room.Id}] {session.Nickname} 입장 ({room.Players.Count}명)");
+            SendRoomChanged(room);
+            SendSystem(room, $"{session.Nickname}님이 들어왔습니다.");
+        }
+
+        /// <summary>Z 키로 나가거나 연결이 끊겼을 때</summary>
+        public void LeaveRoom(ClientSession session)
+        {
+            lock (_roomLock)
+            {
+                Room? room = session.Room;
+                if (room == null) return;
+
+                bool wasHost = room.Host == session;
+                room.Players.Remove(session);
+                session.Room = null;
+                Console.WriteLine($"[방 {room.Id}] {session.Nickname} 퇴장 ({room.Players.Count}명)");
+
+                if (room.Players.Count == 0)
+                {
+                    _rooms.Remove(room);
+                    SendRoomChanged(room);
+                    return;
+                }
+
+                bool stopped = room.Started && room.Players.Count < Room.MIN_PLAYERS;
+                if (stopped)
+                {
+                    room.Started = false;
+                    foreach (var p in room.Players) p.IsReady = false;
+                    Console.WriteLine($"[방 {room.Id}] 인원 부족 — 대기 상태로 돌아갑니다");
+                }
+
+                SendRoomChanged(room);
+                SendSystem(room, $"{session.Nickname}님이 나갔습니다.");
+                if (wasHost) SendSystem(room, $"{room.Host.Nickname}님이 방장이 되었습니다.");
+                if (stopped) SendSystem(room, "인원이 부족해 게임을 멈췄습니다.");
+            }
+        }
+
+        /// <summary>R 키 — 방장은 게임 시작, 나머지는 준비 / 준비 취소</summary>
+        public void ReadyOrStart(ClientSession session)
+        {
+            lock (_roomLock)
+            {
+                Room? room = session.Room;
+                if (room == null) return;
+
+                if (room.Started)
+                {
+                    SendSystem(session, "이미 게임이 시작되었습니다.");
+                    return;
+                }
+
+                if (room.Host != session)
+                {
+                    session.IsReady = !session.IsReady;
+                    SendRoomChanged(room);
+                    SendSystem(room, $"{session.Nickname}님 준비 {(session.IsReady ? "완료" : "취소")}");
+                    return;
+                }
+
+                if (room.Players.Count < Room.MIN_PLAYERS)
+                {
+                    SendSystem(session, $"{Room.MIN_PLAYERS}명 이상이어야 시작할 수 있습니다.");
+                    return;
+                }
+
+                var notReady = room.Players.Where(p => p != session && !p.IsReady).Select(p => p.Nickname).ToList();
+                if (notReady.Count > 0)
+                {
+                    SendSystem(session, $"아직 준비하지 않은 사람이 있습니다 : {string.Join(", ", notReady)}");
+                    return;
+                }
+
+                room.Started = true;
+                Console.WriteLine($"[방 {room.Id}] 게임 시작 — {string.Join(", ", room.Players.Select(p => p.Nickname))}");
+                SendRoomChanged(room);
+                SendSystem(room, "게임을 시작합니다!");
+            }
+        }
+
+        // ── 보내기 (전부 _roomLock 안에서 부릅니다) ──
+
+        /// <summary>방 안 사람에게는 방 상태를, 로비 사람에게는 방 목록을 다시 보냅니다</summary>
+        private void SendRoomChanged(Room room)
+        {
+            var state = new RoomStatePacket
+            {
+                RoomId     = room.Id,
+                MaxPlayers = Room.MAX_PLAYERS,
+                Started    = room.Started,
+                Players    = room.Players.Select(p => new RoomPlayer
+                {
+                    PlayerId = p.PlayerId,
+                    Nickname = p.Nickname,
+                    IsHost   = p == room.Host,
+                    IsReady  = p.IsReady,
+                }).ToList(),
+            };
+            foreach (var p in room.Players) _ = p.SendAsync(state);
+
+            var list = MakeRoomList();
+            foreach (var s in _sessions.Values)
+                if (s.IsLoggedIn && s.Room == null) _ = s.SendAsync(list);
+        }
+
+        private RoomListPacket MakeRoomList() => new RoomListPacket
+        {
+            Rooms = _rooms.Select(r => new RoomInfo
+            {
+                RoomId       = r.Id,
+                HostNickname = r.Host.Nickname,
+                PlayerCount  = r.Players.Count,
+                MaxPlayers   = Room.MAX_PLAYERS,
+                Started      = r.Started,
+            }).ToList(),
+        };
+
+        private static void SendSystem(ClientSession session, string text)
+            => _ = session.SendAsync(new SystemMessagePacket { Text = text });
+
+        private static void SendSystem(Room room, string text)
+        {
+            foreach (var p in room.Players) SendSystem(p, text);
         }
 
         // ═══════════════════════════════════════
@@ -414,13 +566,13 @@ namespace BattleArenaServer
         }
 
         // ═══════════════════════════════════════
-        // 브로드캐스트 — 모든 접속자에게 전송
+        // 브로드캐스트 — 로그인한 모든 사람에게 전송
         // ═══════════════════════════════════════
         public void Broadcast(object packet, int exceptPlayerId = -1)
         {
             foreach (var pair in _sessions)
             {
-                if (pair.Key == exceptPlayerId) continue;
+                if (pair.Key == exceptPlayerId || !pair.Value.IsLoggedIn) continue;
                 _ = pair.Value.SendAsync(packet);
             }
         }
@@ -434,23 +586,10 @@ namespace BattleArenaServer
 
             Console.ForegroundColor = ConsoleColor.Cyan;
             Console.WriteLine("╔════════════════════════════════════╗");
-            Console.WriteLine("║      배틀아레나 게임 서버            ║");
-            Console.WriteLine("║      동양게임즈 서버개발팀           ║");
-            Console.WriteLine("╠════════════════════════════════════╣");
-            Console.WriteLine("║  TICKET-061  판 기록이 남는다       ║");
-            Console.WriteLine("║  TCP 7777 (로그인) + UDP 7778 (조작) ║");
+            Console.WriteLine("║         할리갈리 게임 서버         ║");
+            Console.WriteLine("║         TCP 7777 · 방마다 2~4인    ║");
             Console.WriteLine("╚════════════════════════════════════╝");
             Console.ResetColor();
-
-            if (GameLoop.DefenseOff)
-            {
-                Console.ForegroundColor = ConsoleColor.Red;
-                Console.WriteLine();
-                Console.WriteLine("  ★★  방어 OFF 모드로 실행 중입니다 (--nodefense)  ★★");
-                Console.WriteLine("      입력 버퍼 상한 · 걸음 쿨타임이 꺼져 있습니다.");
-                Console.WriteLine("      예제 G 6번(속도핵)이 뚫립니다. 시연용입니다.");
-                Console.ResetColor();
-            }
 
             if (PlayerRepository.UnsafeSql)
             {
@@ -458,15 +597,6 @@ namespace BattleArenaServer
                 Console.WriteLine();
                 Console.WriteLine("  ★★  SQL 을 문자열로 붙이는 모드입니다 (--unsafesql)  ★★");
                 Console.WriteLine("      예제 G 7번(SQL 인젝션)이 뚫립니다. 시연용입니다.");
-                Console.ResetColor();
-            }
-
-            if (GameLoop.SlowDbDemo)
-            {
-                Console.ForegroundColor = ConsoleColor.Red;
-                Console.WriteLine();
-                Console.WriteLine("  ★★  판 저장을 틱 안에서 기다리는 모드입니다 (--slowdb)  ★★");
-                Console.WriteLine("      판이 끝날 때마다 게임 전체가 멈춥니다. 시연용입니다.");
                 Console.ResetColor();
             }
 
@@ -478,29 +608,9 @@ namespace BattleArenaServer
         // ═══════════════════════════════════════
         public static async Task Main(string[] args)
         {
-            // ── 시연용 스위치 ──
-            //   --nodefense 를 붙이면 속도핵 방어가 꺼집니다.
-            //   1교시에 예제 G 6번이 뚫리는 걸 보여줄 때 씁니다.
-            //   8주차 추가
-            //     --unsafesql   로그인 SQL 을 문자열로 붙임   (예제 G 7번 시연)
-            //     --slowdb      판 저장을 틱 안에서 기다림    (저장 큐가 왜 필요한지 시연)
-            //     --round 15    한 판을 15초로                (저장 확인을 빨리 하고 싶을 때)
-            for (int i = 0; i < args.Length; i++)
-            {
-                string a = args[i];
-
-                if (a == "--nodefense" || a == "-n")
-                    GameLoop.DefenseOff = true;
-                else if (a == "--unsafesql")
-                    PlayerRepository.UnsafeSql = true;
-                else if (a == "--slowdb")
-                    GameLoop.SlowDbDemo = true;
-                else if (a == "--round" && i + 1 < args.Length && int.TryParse(args[i + 1], out int sec) && sec >= 5)
-                {
-                    GameLoop.RoundSeconds = sec;
-                    i++;
-                }
-            }
+            // --unsafesql : 로그인 SQL 을 문자열로 붙임 (SQL 인젝션 시연용)
+            if (args.Contains("--unsafesql"))
+                PlayerRepository.UnsafeSql = true;
 
             GameServer server = new GameServer();
 

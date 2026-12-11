@@ -10,4 +10,9 @@
   <ItemGroup>
     <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- 패킷 정의와 [길이][JSON] 송수신은 서버 파일을 그대로 같이 씁니다 -->
+    <Compile Include="..\BattleArenaServer\Packets.cs" Link="Packets.cs" />
+    <Compile Include="..\BattleArenaServer\PacketHelper.cs" Link="PacketHelper.cs" />
+  </ItemGroup>
 </Project>

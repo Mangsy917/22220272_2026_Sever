@@ -1,58 +1,46 @@
+using System.Collections.Generic;
+
 namespace BattleArenaServer
 {
-    /// <summary>TCP 패킷 종류</summary>
+    // ★ 이 파일은 TestClient 프로젝트에도 링크되어 같이 컴파일됩니다.
+    //   패킷을 고치면 서버와 클라이언트에 동시에 반영됩니다.
+
+    /// <summary>TCP 패킷 종류 ([길이 4바이트][JSON] 의 Type 칸)</summary>
     public static class PacketType
     {
-        // 클라이언트 → 서버
+        // ── 할리갈리 : 클라이언트 → 서버 ──
         public const int LOGIN = 1;
-        public const int CHAT  = 2;
+        public const int READY = 3;
+        public const int FLIP  = 4;   // 카드 뒤집기
+        public const int BELL  = 5;
+        public const int ROOM_CREATE = 6;
+        public const int ROOM_JOIN   = 7;
+        public const int ROOM_LEAVE  = 8;
 
-        // 서버 → 클라이언트
-        public const int WELCOME    = 11;
-        public const int CHAT_ECHO  = 12;
-        public const int PLAYER_IN  = 20;
-        public const int PLAYER_OUT = 21;
+        // ── 할리갈리 : 서버 → 클라이언트 ──
+        public const int LOGIN_RESULT   = 50;
+        public const int SYSTEM_MESSAGE = 51;
+        public const int CARD_OPEN      = 52;
+        public const int BELL_RESULT    = 53;
+        public const int CARD_COUNTS    = 54;
+        public const int GAME_RESULT    = 55;
+        public const int ROOM_LIST      = 56;
+        public const int ROOM_STATE     = 57;
 
-        // ── 6주차 추가 ──
-        //   놓치면 점수가 틀어지는 것들이라 TCP로 보냅니다
-        public const int TAKEN = 30;   // 누가 어떤 아이템을 먹었다
-        public const int SCORE = 31;   // 전체 점수판
-
-        // ── 8주차 추가 ──
-        //   판(라운드)은 서버가 시작하고 서버가 끝냅니다.
-        //   클라이언트는 신호를 받아서 화면만 바꿉니다.
-        public const int ROUND_START = 40;   // 판 시작 — 남은 시간
-        public const int ROUND_END   = 41;   // 판 끝   — 최종 순위
+        // ── 배틀아레나 : GameLoop · SaveQueue 를 할리갈리로 바꿀 때 같이 지웁니다 ──
+        public const int CHAT_ECHO   = 12;
+        public const int TAKEN       = 30;
+        public const int SCORE       = 31;
+        public const int ROUND_START = 40;
+        public const int ROUND_END   = 41;
     }
 
-    /// <summary>
-    /// UDP 패킷 종류 (문자열 기반)
-    ///
-    /// ★ 오늘 MOVE 의 의미가 바뀝니다
-    ///
-    ///   5주차  MOVE|id|시퀀스|X|Y        "나 여기 있어"   (좌표)
-    ///   6주차  MOVE|id|시퀀스|DX|DY      "이쪽으로 갈래"  (방향)
-    ///
-    /// 좌표를 받으면 서버는 받아 적을 수밖에 없습니다.
-    /// 방향만 받으면 좌표는 서버가 계산합니다.
-    ///
-    /// ★ STATE 도 같이 바뀝니다
-    ///
-    ///   5주차  STATE|id,닉,x,y|...
-    ///   6주차  STATE|AckSeq|id,닉,x,y|...
-    ///                 ↑
-    ///          "네 입력 몇 번까지 썼다" 는 영수증
-    ///
-    /// 받는 사람마다 AckSeq 값이 다릅니다.
-    /// 이 번호가 있어야 클라이언트가 자기 예측을 맞춰볼 수 있습니다.
-    /// 없으면 예측은 그냥 추측이 됩니다.
-    /// </summary>
-    public static class UdpPacket
-    {
-        public const string MOVE  = "MOVE";
-        public const string STATE = "STATE";
-        public const string ITEMS = "ITEMS";
-    }
+    // ═══════════════════════════════════════
+    // 할리갈리 : 클라이언트 → 서버
+    //
+    //   준비 · 뒤집기 · 벨은 "눌렀다" 만 보냅니다.
+    //   누가 보냈는지는 서버가 연결(ClientSession)로 압니다.
+    // ═══════════════════════════════════════
 
     public class LoginPacket
     {
@@ -60,23 +48,163 @@ namespace BattleArenaServer
         public string Nickname { get; set; } = "";
     }
 
-    public class ChatPacket
+    public class RoomCreatePacket
     {
-        public int    Type    { get; set; } = PacketType.CHAT;
-        public string Message { get; set; } = "";
+        public int Type { get; set; } = PacketType.ROOM_CREATE;
     }
 
-    public class WelcomePacket
+    public class RoomJoinPacket
     {
-        public int    Type     { get; set; } = PacketType.WELCOME;
-        public int    PlayerId { get; set; }
-        public string Message  { get; set; } = "";
+        public int Type   { get; set; } = PacketType.ROOM_JOIN;
+        public int RoomId { get; set; }
+    }
 
-        // ── 8주차 추가 ──
-        /// <summary>서버가 확정한 닉네임 (DB 에 있는 이름)</summary>
-        public string Nickname  { get; set; } = "";
-        /// <summary>DB 에 저장된 최고 점수 (DB 가 없으면 0)</summary>
-        public int    BestScore { get; set; }
+    public class RoomLeavePacket
+    {
+        public int Type { get; set; } = PacketType.ROOM_LEAVE;
+    }
+
+    /// <summary>R 키 — 방장이 보내면 게임 시작, 나머지가 보내면 준비 / 준비 취소 (구분은 서버가 합니다)</summary>
+    public class ReadyPacket
+    {
+        public int Type { get; set; } = PacketType.READY;
+    }
+
+    public class FlipPacket
+    {
+        public int Type { get; set; } = PacketType.FLIP;
+    }
+
+    public class BellPacket
+    {
+        public int Type { get; set; } = PacketType.BELL;
+    }
+
+    // ═══════════════════════════════════════
+    // 할리갈리 : 서버 → 클라이언트
+    // ═══════════════════════════════════════
+
+    /// <summary>로그인 결과 — 실패하면 Message 에 이유가 담깁니다. 연결은 그대로라 다시 로그인할 수 있습니다</summary>
+    public class LoginResultPacket
+    {
+        public int    Type     { get; set; } = PacketType.LOGIN_RESULT;
+        public bool   Success  { get; set; }
+        public int    PlayerId { get; set; }
+        public string Nickname { get; set; } = "";   // 서버가 확정한 닉네임
+        public string Message  { get; set; } = "";
+    }
+
+    /// <summary>방 목록의 한 줄</summary>
+    public class RoomInfo
+    {
+        public int    RoomId       { get; set; }
+        public string HostNickname { get; set; } = "";
+        public int    PlayerCount  { get; set; }
+        public int    MaxPlayers   { get; set; }
+        public bool   Started      { get; set; }
+    }
+
+    /// <summary>
+    /// 방 목록 — 로비에 있는 사람에게만, 방이 바뀔 때마다 보냅니다
+    /// 이 패킷을 받으면 클라이언트는 로비 화면입니다.
+    /// </summary>
+    public class RoomListPacket
+    {
+        public int            Type  { get; set; } = PacketType.ROOM_LIST;
+        public List<RoomInfo> Rooms { get; set; } = new List<RoomInfo>();
+    }
+
+    /// <summary>방 안의 한 사람</summary>
+    public class RoomPlayer
+    {
+        public int    PlayerId { get; set; }
+        public string Nickname { get; set; } = "";
+        public bool   IsHost   { get; set; }
+        public bool   IsReady  { get; set; }
+    }
+
+    /// <summary>
+    /// 방 상태 — 방 안에 있는 사람에게만, 입장 · 퇴장 · 준비 · 시작 때마다 보냅니다
+    /// 이 패킷을 받으면 클라이언트는 방 화면입니다.
+    /// </summary>
+    public class RoomStatePacket
+    {
+        public int              Type       { get; set; } = PacketType.ROOM_STATE;
+        public int              RoomId     { get; set; }
+        public int              MaxPlayers { get; set; }
+        public bool             Started    { get; set; }
+        public List<RoomPlayer> Players    { get; set; } = new List<RoomPlayer>();   // 들어온 순서
+    }
+
+    /// <summary>화면에 그대로 보여줄 안내 (입장 · 준비 · 게임 시작 · 턴 알림 등)</summary>
+    public class SystemMessagePacket
+    {
+        public int    Type { get; set; } = PacketType.SYSTEM_MESSAGE;
+        public string Text { get; set; } = "";
+    }
+
+    /// <summary>
+    /// 카드 공개
+    ///
+    /// 벨 판정은 서버가 FruitId 로 합니다.
+    /// Symbol · Color 는 DB fruits 테이블 값이고, 클라이언트는 받은 대로 보여주기만 합니다.
+    /// </summary>
+    public class CardOpenPacket
+    {
+        public int    Type     { get; set; } = PacketType.CARD_OPEN;
+        public int    PlayerId { get; set; }          // 뒤집은 사람
+        public string Nickname { get; set; } = "";
+        public int    FruitId  { get; set; }
+        public int    Count    { get; set; }          // 과일 개수 1~5
+        public string Symbol   { get; set; } = "";    // "●"
+        public string Color    { get; set; } = "";    // "Red" (ConsoleColor 이름)
+    }
+
+    /// <summary>벨 결과 — 정답 · 오답 모두 이 패킷 하나로 보냅니다</summary>
+    public class BellResultPacket
+    {
+        public int    Type       { get; set; } = PacketType.BELL_RESULT;
+        public int    PlayerId   { get; set; }        // 벨을 친 사람
+        public string Nickname   { get; set; } = "";
+        public bool   Success    { get; set; }
+        public int    CardChange { get; set; }        // 그 사람의 카드 변화 (정답 +n, 오답 -n)
+    }
+
+    /// <summary>한 사람의 남은 카드 수</summary>
+    public class PlayerCards
+    {
+        public int    PlayerId { get; set; }
+        public string Nickname { get; set; } = "";
+        public int    Count    { get; set; }
+    }
+
+    /// <summary>모든 사람의 남은 카드 수</summary>
+    public class CardCountsPacket
+    {
+        public int               Type    { get; set; } = PacketType.CARD_COUNTS;
+        public List<PlayerCards> Players { get; set; } = new List<PlayerCards>();
+    }
+
+    /// <summary>게임 결과 — 이 패킷을 받으면 게임이 끝난 것입니다 (게임 종료 알림을 겸함)</summary>
+    public class GameResultPacket
+    {
+        public int               Type           { get; set; } = PacketType.GAME_RESULT;
+        public int               WinnerId       { get; set; }
+        public string            WinnerNickname { get; set; } = "";
+        public List<PlayerCards> Players        { get; set; } = new List<PlayerCards>();   // 최종 카드 수
+    }
+
+    // ═══════════════════════════════════════
+    // 배틀아레나 — 지금은 실행되지 않습니다
+    //   GameLoop · UdpServer · SaveQueue 가 아직 참조해서 남겨 둡니다.
+    //   그 파일들을 할리갈리로 바꿀 때 같이 지웁니다.
+    // ═══════════════════════════════════════
+
+    public static class UdpPacket
+    {
+        public const string MOVE  = "MOVE";
+        public const string STATE = "STATE";
+        public const string ITEMS = "ITEMS";
     }
 
     public class ChatEchoPacket
@@ -86,45 +214,22 @@ namespace BattleArenaServer
         public string Message  { get; set; } = "";
     }
 
-    public class NoticePacket
-    {
-        public int    Type    { get; set; }
-        public string Message { get; set; } = "";
-    }
-
-    // ═══════════════════════════════════════
-    // 6주차 추가
-    // ═══════════════════════════════════════
-
-    /// <summary>아이템 획득 알림</summary>
     public class TakenPacket
     {
         public int    Type     { get; set; } = PacketType.TAKEN;
         public int    ItemId   { get; set; }
         public int    PlayerId { get; set; }
         public string Nickname { get; set; } = "";
-
-        // ── 8주차 추가 ──
-        public int    ItemType { get; set; }   // 0 코인, 1 보석
-        public int    Points   { get; set; }   // 1 또는 5
+        public int    ItemType { get; set; }
+        public int    Points   { get; set; }
     }
 
-    /// <summary>
-    /// 점수판
-    ///
-    /// Board 형식 : "1,홍길동,5|3,철수,2"
-    /// </summary>
     public class ScorePacket
     {
         public int    Type  { get; set; } = PacketType.SCORE;
         public string Board { get; set; } = "";
     }
 
-    // ═══════════════════════════════════════
-    // 8주차 추가 — 판 진행
-    // ═══════════════════════════════════════
-
-    /// <summary>판 시작 (중간에 들어온 사람에게는 남은 시간으로 보냅니다)</summary>
     public class RoundStartPacket
     {
         public int Type    { get; set; } = PacketType.ROUND_START;
@@ -132,12 +237,6 @@ namespace BattleArenaServer
         public int Seconds { get; set; }
     }
 
-    /// <summary>
-    /// 판 끝
-    ///
-    /// Board 형식 : "순위,닉네임,점수|순위,닉네임,점수"
-    ///             예) "1,홍길동,23|2,철수,12"
-    /// </summary>
     public class RoundEndPacket
     {
         public int    Type      { get; set; } = PacketType.ROUND_END;

@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Net.Sockets;
 using System.Threading.Tasks;
 using Newtonsoft.Json;
@@ -15,6 +16,11 @@ namespace BattleArenaServer
     {
         public int    PlayerId { get; private set; }
         public string Nickname { get; private set; } = "Unknown";
+
+        // ── 아래 셋은 GameServer 의 방 잠금 안에서만 바꿉니다 ──
+        public bool  IsLoggedIn { get; set; }
+        public Room? Room       { get; set; }      // null 이면 로비
+        public bool  IsReady    { get; set; }
 
         // ── 5주차 추가 : 위치 정보 ──
         public int X { get; set; }
@@ -156,6 +162,22 @@ namespace BattleArenaServer
                     await HandleLoginAsync(json);
                     break;
 
+                case PacketType.READY:
+                    GameServer.Instance.ReadyOrStart(this);
+                    break;
+
+                case PacketType.ROOM_CREATE:
+                    GameServer.Instance.CreateRoom(this);
+                    break;
+
+                case PacketType.ROOM_JOIN:
+                    GameServer.Instance.JoinRoom(this, (int)packet.RoomId);
+                    break;
+
+                case PacketType.ROOM_LEAVE:
+                    GameServer.Instance.LeaveRoom(this);
+                    break;
+
                 default:
                     Console.WriteLine($"[경고] 모르는 패킷 타입: {type}");
                     break;
@@ -174,13 +196,16 @@ namespace BattleArenaServer
         /// </summary>
         private async Task HandleLoginAsync(string json)
         {
+            if (IsLoggedIn) return;      // 성공한 뒤에는 닉네임을 바꿀 수 없습니다
+
             LoginPacket? login = JsonConvert.DeserializeObject<LoginPacket>(json);
             if (login == null) return;
 
             // ── 1. 닉네임 검사 — DB 에 보내기 전에 ──
             //   VARCHAR(20) 보다 길면 MySQL 이 1406 에러로 거부합니다.
             //   DB 까지 가기 전에 서버가 먼저 막습니다.
-            string nick = (login.Nickname ?? "").Trim();
+            //   줄바꿈 같은 제어 문자는 다른 사람 콘솔 화면을 깨뜨리므로 뺍니다.
+            string nick = string.Concat((login.Nickname ?? "").Where(c => !char.IsControl(c))).Trim();
             if (nick.Length == 0)            nick = $"Player{PlayerId}";
             if (nick.Length > MAX_NICKNAME)  nick = nick.Substring(0, MAX_NICKNAME);
 
@@ -201,12 +226,7 @@ namespace BattleArenaServer
                     if (!GameServer.Instance.TryClaimAccount(player.Id, PlayerId))
                     {
                         Console.WriteLine($"[로그인] 거부 — {player.Nickname} 은(는) 이미 접속 중");
-                        await SendAsync(new NoticePacket
-                        {
-                            Type    = PacketType.PLAYER_OUT,
-                            Message = $"{player.Nickname} 계정은 이미 접속 중입니다."
-                        });
-                        Disconnect();
+                        await RejectLoginAsync($"{player.Nickname} 계정은 이미 접속 중입니다.");
                         return;
                     }
 
@@ -241,29 +261,31 @@ namespace BattleArenaServer
             }
             else
             {
-                greeting = $"{Nickname}님, 환영합니다. (DB 없이 실행 중 — 저장되지 않습니다)";
+                greeting = $"{Nickname}님, 환영합니다.";
+            }
+
+            // ── 3. 로비 입장 — 중복 닉네임은 GameServer 가 판단합니다 ──
+            string? reason = GameServer.Instance.TryLogin(this, greeting);
+            if (reason != null)
+            {
+                Console.WriteLine($"[로그인] 거부 — {Nickname} : {reason}");
+                await RejectLoginAsync(reason);
+                return;
             }
 
             Console.WriteLine($"[로그인] {Nickname} (접속번호 {PlayerId} · DB id {DbPlayerId})");
+        }
 
-            // 1. 본인에게 환영 메시지
-            await SendAsync(new WelcomePacket
+        /// <summary>거부만 하고 연결은 유지합니다 — 클라이언트가 다른 아이디로 다시 시도합니다</summary>
+        private async Task RejectLoginAsync(string reason)
+        {
+            // 거부된 아이디의 계정을 잡고 있으면 그 아이디로 아무도 못 들어옵니다
+            if (DbPlayerId != 0)
             {
-                PlayerId  = PlayerId,
-                Message   = greeting,
-                Nickname  = Nickname,
-                BestScore = BestScore,
-            });
-
-            // 판이 진행 중이면 남은 시간을 알려 줍니다
-            await GameServer.Instance.Loop.SendRoundInfoAsync(this);
-
-            // 2. 다른 사람들에게 입장 알림
-            GameServer.Instance.Broadcast(new NoticePacket
-            {
-                Type    = PacketType.PLAYER_IN,
-                Message = $"{Nickname}님이 입장했습니다."
-            }, exceptPlayerId: PlayerId);
+                GameServer.Instance.ReleaseAccount(DbPlayerId, PlayerId);
+                DbPlayerId = 0;
+            }
+            await SendAsync(new LoginResultPacket { Success = false, Message = reason });
         }
 
         // ═══════════════════════════════════════
@@ -338,7 +360,9 @@ namespace BattleArenaServer
             }
             catch
             {
-                Disconnect();
+                // 여기서 바로 Disconnect 하면 방 정보를 보내는 도중에 방 인원이 바뀝니다.
+                // 소켓만 닫으면 RunAsync 의 수신이 끝나면서 Disconnect 를 부릅니다.
+                _socket.Close();
             }
         }
 
@@ -359,17 +383,10 @@ namespace BattleArenaServer
             }
             catch { }
 
-            // 서버에서 제거
+            // 서버에서 제거 (다른 사람들에게 퇴장 알림까지)
             GameServer.Instance.RemoveSession(PlayerId);
             if (DbPlayerId != 0)
                 GameServer.Instance.ReleaseAccount(DbPlayerId, PlayerId);
-
-            // 다른 사람들에게 퇴장 알림
-            GameServer.Instance.Broadcast(new NoticePacket
-            {
-                Type    = PacketType.PLAYER_OUT,
-                Message = $"{Nickname}님이 나갔습니다."
-            });
         }
     }
 }
