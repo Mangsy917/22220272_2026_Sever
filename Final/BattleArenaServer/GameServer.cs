@@ -38,6 +38,9 @@ namespace BattleArenaServer
         private readonly List<Room> _rooms = new List<Room>();
         private int _nextRoomId = 0;
 
+        /// <summary>벨과 뒤집기를 도착한 순서대로 처리하는 틱 루프</summary>
+        public GameLoop Loop { get; } = new GameLoop();
+
         /// <summary>카드 한 벌 — 서버 시작 때 DB 에서 만들고, 그 뒤로는 읽기만 합니다</summary>
         private List<Card> _deck = new List<Card>();
 
@@ -86,6 +89,7 @@ namespace BattleArenaServer
 
             Console.WriteLine($"[TCP] 포트 {PORT}번에서 접속을 기다립니다...");
 
+            _ = Loop.RunAsync();
             _ = ConsoleCommandLoopAsync();
 
             // ── 4단계 : 접속 받기 (Accept) 무한 반복 ──
@@ -549,7 +553,7 @@ namespace BattleArenaServer
         // ═══════════════════════════════════════
         // 게임
         // ═══════════════════════════════════════
-        /// <summary>Space 키 — 자기 차례가 아니면 아무 답도 하지 않습니다</summary>
+        /// <summary>Space 키 (틱 루프에서 부릅니다) — 자기 차례가 아니면 아무 답도 하지 않습니다</summary>
         public void Flip(ClientSession session)
         {
             lock (_roomLock)
@@ -572,7 +576,57 @@ namespace BattleArenaServer
                 };
                 foreach (var p in room.Players) _ = p.SendAsync(open);
                 SendCardCounts(room, game);
+                if (game.IsOver) EndGame(room, game);
             }
+        }
+
+        /// <summary>Enter 키 (틱 루프에서 부릅니다) — 차례와 상관없이 누구나. 무시할 벨이면 아무 답도 하지 않습니다</summary>
+        public void Bell(ClientSession session)
+        {
+            lock (_roomLock)
+            {
+                Room? room = session.Room;
+                CardGame? game = room?.Game;
+                int? change = game?.Bell(session.PlayerId, Environment.TickCount64);
+                if (change == null) return;
+
+                bool success = change > 0;
+                Console.WriteLine($"[방 {room!.Id}] {session.Nickname} 벨 {(success ? "정답" : "오답")} ({change:+0;-0;0}장)");
+
+                var result = new BellResultPacket
+                {
+                    PlayerId   = session.PlayerId,
+                    Nickname   = session.Nickname,
+                    Success    = success,
+                    CardChange = change.Value,
+                };
+                foreach (var p in room.Players) _ = p.SendAsync(result);
+                SendCardCounts(room, game!);
+                if (game!.IsOver) EndGame(room, game);
+            }
+        }
+
+        /// <summary>등수를 알리고 대기실로 돌려보냅니다 (_roomLock 안에서 부릅니다)</summary>
+        private void EndGame(Room room, CardGame game)
+        {
+            var result = new GameResultPacket
+            {
+                Players = room.Players.Select(p => new PlayerResult
+                {
+                    PlayerId = p.PlayerId,
+                    Nickname = p.Nickname,
+                    Count    = game.CountOf(p.PlayerId),
+                    Rank     = game.RankOf(p.PlayerId),
+                }).OrderBy(r => r.Rank).ToList(),
+            };
+            Console.WriteLine($"[방 {room.Id}] 게임 끝 — {string.Join(" · ", result.Players.Select(r => $"{r.Rank}등 {r.Nickname} {r.Count}장"))}");
+
+            room.Game = null;
+            foreach (var p in room.Players) p.IsReady = false;
+
+            // 대기실로 바뀐 다음에 결과를 보내야 결과가 대기실 화면에 남습니다
+            SendRoomChanged(room);
+            foreach (var p in room.Players) _ = p.SendAsync(result);
         }
 
         // ── 보내기 (전부 _roomLock 안에서 부릅니다) ──

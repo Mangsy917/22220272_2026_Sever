@@ -173,7 +173,7 @@ namespace BattleArenaServer
         public string Color    { get; set; } = "";    // "Red" (ConsoleColor 이름)
     }
 
-    /// <summary>벨 결과 — 정답 · 오답 모두 이 패킷 하나로 보냅니다</summary>
+    /// <summary>벨 결과 — 정답 · 오답 모두 이 패킷 하나로 보냅니다. 정답이면 공개된 카드가 전부 치워집니다</summary>
     public class BellResultPacket
     {
         public int    Type       { get; set; } = PacketType.BELL_RESULT;
@@ -191,7 +191,7 @@ namespace BattleArenaServer
         public int    Count    { get; set; }
     }
 
-    /// <summary>모든 사람의 남은 카드 수와 지금 차례 — 게임을 시작할 때와 카드를 뒤집을 때마다 보냅니다</summary>
+    /// <summary>모든 사람의 남은 카드 수와 지금 차례 — 게임 시작 · 뒤집기 · 벨 판정 때마다 보냅니다</summary>
     public class CardCountsPacket
     {
         public int               Type         { get; set; } = PacketType.CARD_COUNTS;
@@ -199,13 +199,20 @@ namespace BattleArenaServer
         public List<PlayerCards> Players      { get; set; } = new List<PlayerCards>();   // 차례 순서
     }
 
-    /// <summary>게임 결과 — 이 패킷을 받으면 게임이 끝난 것입니다 (게임 종료 알림을 겸함)</summary>
+    /// <summary>한 사람의 최종 결과</summary>
+    public class PlayerResult
+    {
+        public int    PlayerId { get; set; }
+        public string Nickname { get; set; } = "";
+        public int    Count    { get; set; }      // 끝났을 때 손에 든 카드 수
+        public int    Rank     { get; set; }      // 장수가 같으면 공동 등수
+    }
+
+    /// <summary>게임 결과 — 대기실로 돌아가는 ROOM_STATE 바로 뒤에 보냅니다</summary>
     public class GameResultPacket
     {
-        public int               Type           { get; set; } = PacketType.GAME_RESULT;
-        public int               WinnerId       { get; set; }
-        public string            WinnerNickname { get; set; } = "";
-        public List<PlayerCards> Players        { get; set; } = new List<PlayerCards>();   // 최종 카드 수
+        public int                Type    { get; set; } = PacketType.GAME_RESULT;
+        public List<PlayerResult> Players { get; set; } = new List<PlayerResult>();   // 등수 순서
     }
 
     // ═══════════════════════════════════════

@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.Linq;
 using System.Net.Sockets;
 using System.Threading.Tasks;
@@ -68,11 +69,12 @@ namespace BattleArenaServer
 
                     // null이면 연결이 끊긴 것
                     if (json == null) break;
+                    long arrivedAt = Stopwatch.GetTimestamp();      // 로그·해석에 걸리는 시간이 벨 순서를 바꾸지 않게 바로 적습니다
 
                     Console.WriteLine($"[수신] ID:{PlayerId}  {json}");
 
                     // 패킷 처리
-                    await HandlePacketAsync(json);
+                    await HandlePacketAsync(json, arrivedAt);
                 }
             }
             catch (Exception ex)
@@ -88,7 +90,7 @@ namespace BattleArenaServer
         // ═══════════════════════════════════════
         // 패킷 처리
         // ═══════════════════════════════════════
-        private async Task HandlePacketAsync(string json)
+        private async Task HandlePacketAsync(string json, long arrivedAt)
         {
             // JSON에서 Type만 먼저 꺼내기
             dynamic? packet = JsonConvert.DeserializeObject(json);
@@ -107,7 +109,8 @@ namespace BattleArenaServer
                     break;
 
                 case PacketType.FLIP:
-                    GameServer.Instance.Flip(this);
+                case PacketType.BELL:
+                    GameServer.Instance.Loop.Enqueue(this, type, arrivedAt);      // 판정은 틱 루프에서
                     break;
 
                 case PacketType.ROOM_CREATE:

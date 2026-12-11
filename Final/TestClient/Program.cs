@@ -193,7 +193,7 @@ namespace TestClient
                     switch (key)
                     {
                         case ConsoleKey.Spacebar: await SendAsync(new FlipPacket()); break;      // 내 차례인지는 서버가 봅니다
-                        case ConsoleKey.Enter:    AddLog("벨은 아직 만들지 않았습니다.", ConsoleColor.DarkGray); break;
+                        case ConsoleKey.Enter:    await SendAsync(new BellPacket()); break;      // 정답인지도 서버가 봅니다
                     }
                 }
             }
@@ -301,12 +301,38 @@ namespace TestClient
                     lock (_consoleLock) { _opened[open.PlayerId] = open; }      // 바로 뒤에 오는 CARD_COUNTS 가 그립니다
                     break;
 
+                case PacketType.BELL_RESULT:
+                    var bell = JsonConvert.DeserializeObject<BellResultPacket>(json)!;
+                    lock (_consoleLock)
+                    {
+                        if (bell.Success) _opened.Clear();
+                        AddLog(bell.Success ? $"[벨] {bell.Nickname}님 정답! 공개된 카드 {bell.CardChange}장을 가져갔습니다."
+                                            : $"[벨] {bell.Nickname}님 오답! 다른 사람에게 카드 {-bell.CardChange}장을 나눠 줬습니다.",
+                               bell.Success ? ConsoleColor.Green : ConsoleColor.Red);
+                    }
+                    break;
+
                 case PacketType.CARD_COUNTS:
                     var cards = JsonConvert.DeserializeObject<CardCountsPacket>(json)!;
                     lock (_consoleLock)
                     {
                         _cards = cards;
                         Render();
+                    }
+                    break;
+
+                case PacketType.GAME_RESULT:
+                    var result = JsonConvert.DeserializeObject<GameResultPacket>(json)!;
+                    lock (_consoleLock)
+                    {
+                        // 카드가 0장인 사람은 늘 한 명이고, 그래서 늘 꼴찌입니다
+                        AddLog($"[결과] {result.Players[^1].Nickname}님의 카드가 0장이 되어 게임이 끝났습니다!", ConsoleColor.Yellow);
+                        foreach (PlayerResult r in result.Players)
+                        {
+                            bool tie = result.Players.Count(x => x.Rank == r.Rank) > 1;
+                            AddLog($"[결과] {(tie ? "공동 " : "")}{r.Rank}등  {r.Nickname}{(r.PlayerId == _myId ? " (나)" : "")}  {r.Count}장",
+                                   r.Rank == 1 ? ConsoleColor.Green : ConsoleColor.Gray);
+                        }
                     }
                     break;
 
@@ -399,7 +425,7 @@ namespace TestClient
 
             // ── 위쪽 : 안내 · 차례 순서 · 서버 문장 ──
             At(0, 0, $"═══════════ {_room.RoomId}번 방 게임 중 ═══════════", ConsoleColor.Cyan);
-            At(0, 1, "[게임 조작] Space 카드 뒤집기 (내 차례일 때) · Enter 벨", ConsoleColor.White);
+            At(0, 1, "[게임 조작] Space 카드 뒤집기 (내 차례일 때) · Enter 벨 (언제든지)", ConsoleColor.White);
             At(0, 2, "  게임 중에는 나갈 수 없습니다. 한 명이라도 끊기면 모두 로비로 돌아갑니다.", ConsoleColor.DarkGray);
 
             int y = LOG_Y;
