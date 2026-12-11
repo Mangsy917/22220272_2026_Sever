@@ -134,9 +134,6 @@ namespace HalliGalliServer
         // ═══════════════════════════════════════
         // [8주차] 서버 콘솔 명령
         //
-        //   rank     랭킹 TOP 10 — Redis 에서 (9주차). Redis 가 없으면 MySQL
-        //   rankdb   랭킹 TOP 10 — MySQL 에서 (8주차 그대로, 비교용)
-        //   rebuild  Redis 랭킹을 MySQL 로 다시 채우기
         //   who    지금 접속자
         // ═══════════════════════════════════════
         private async Task ConsoleCommandLoopAsync()
@@ -150,18 +147,6 @@ namespace HalliGalliServer
 
                 switch (line.Trim().ToLower())
                 {
-                    case "rank":
-                        await PrintRankingAsync();
-                        break;
-
-                    case "rankdb":
-                        await PrintRankingFromDbAsync();
-                        break;
-
-                    case "rebuild":
-                        await RebuildRankingAsync();
-                        break;
-
                     case "who":
                         foreach (var s in GetSessions())
                             Console.WriteLine($"  접속번호 {s.PlayerId,3} · DB id {s.DbPlayerId,4} · {s.Nickname}");
@@ -171,85 +156,9 @@ namespace HalliGalliServer
                         break;
 
                     default:
-                        Console.WriteLine("  명령 : rank (Redis 랭킹) · rankdb (MySQL 랭킹) · rebuild (Redis 다시 채우기) · who (접속자)");
+                        Console.WriteLine("  명령 : who (접속자)");
                         break;
                 }
-            }
-        }
-
-        // ── 9주차 : rank 는 Redis 에서 ──
-        private static async Task PrintRankingAsync()
-        {
-            if (!RedisCache.IsAvailable)
-            {
-                Console.WriteLine("  Redis 가 연결되어 있지 않아 MySQL 에서 읽습니다.");
-                await PrintRankingFromDbAsync();
-                return;
-            }
-
-            try
-            {
-                var sw = System.Diagnostics.Stopwatch.StartNew();
-                var top = await RankingCache.TopAsync(10);
-                long total = await RankingCache.CountAsync();
-                sw.Stop();
-
-                Console.WriteLine($"  ── 랭킹 TOP 10 (Redis · {total}명 중 · {sw.Elapsed.TotalMilliseconds:0.0}ms) ──");
-                foreach (var e in top)
-                    Console.WriteLine($"  {e.Rank,2}위  {e.Nickname,-10} {e.Score,4}점");
-            }
-            catch (NotImplementedException ex)
-            {
-                Console.WriteLine($"  {ex.Message} 가 비어 있습니다. MySQL 에서 읽습니다.");
-                await PrintRankingFromDbAsync();
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"  Redis 에서 읽지 못했습니다 : {ex.Message}");
-            }
-        }
-
-        private static async Task RebuildRankingAsync()
-        {
-            if (!RedisCache.IsAvailable || !Db.IsAvailable)
-            {
-                Console.WriteLine("  Redis 와 MySQL 이 둘 다 연결되어 있어야 합니다.");
-                return;
-            }
-            try
-            {
-                var sw = System.Diagnostics.Stopwatch.StartNew();
-                int n = await RankingCache.RebuildAsync();
-                Console.WriteLine($"  [랭킹] MySQL 에서 {n}명을 다시 채웠습니다 ({sw.ElapsedMilliseconds}ms)");
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"  다시 채우지 못했습니다 : {ex.Message}");
-            }
-        }
-
-        // ── 8주차 그대로 : MySQL 에서 ──
-        private static async Task PrintRankingFromDbAsync()
-        {
-            if (!Db.IsAvailable)
-            {
-                Console.WriteLine("  DB 없이 실행 중이라 랭킹이 없습니다.");
-                return;
-            }
-
-            try
-            {
-                var sw = System.Diagnostics.Stopwatch.StartNew();
-                var top = await RankingRepository.TopAsync(10);
-                sw.Stop();
-
-                Console.WriteLine($"  ── 랭킹 TOP 10 (MySQL · {sw.Elapsed.TotalMilliseconds:0.0}ms) ──");
-                for (int i = 0; i < top.Count; i++)
-                    Console.WriteLine($"  {i + 1,2}위  {top[i].Nickname,-10} {top[i].BestScore,4}점  ({top[i].GamesPlayed}판)");
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"  랭킹을 읽지 못했습니다 : {ex.Message}");
             }
         }
 
@@ -281,7 +190,6 @@ namespace HalliGalliServer
                 {
                     Success  = true,
                     PlayerId = session.PlayerId,
-                    Nickname = session.Nickname,
                     Message  = greeting,
                 });
                 _ = session.SendAsync(MakeRoomList());
@@ -481,8 +389,6 @@ namespace HalliGalliServer
                 var open = new CardOpenPacket
                 {
                     PlayerId = session.PlayerId,
-                    Nickname = session.Nickname,
-                    FruitId  = card.FruitId,
                     Count    = card.Count,
                     Symbol   = card.Symbol,
                     Color    = card.Color,

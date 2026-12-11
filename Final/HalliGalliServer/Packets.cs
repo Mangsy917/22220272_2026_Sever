@@ -90,7 +90,6 @@ namespace HalliGalliServer
         public int    Type     { get; set; } = PacketType.LOGIN_RESULT;
         public bool   Success  { get; set; }
         public int    PlayerId { get; set; }
-        public string Nickname { get; set; } = "";   // 서버가 확정한 닉네임
         public string Message  { get; set; } = "";
     }
 
@@ -156,15 +155,13 @@ namespace HalliGalliServer
     /// <summary>
     /// 카드 공개
     ///
-    /// 벨 판정은 서버가 FruitId 로 합니다.
+    /// 벨 판정은 서버가 서버의 카드로 합니다. 클라이언트에는 보여줄 값만 보냅니다.
     /// Symbol · Color 는 DB fruits 테이블 값이고, 클라이언트는 받은 대로 보여주기만 합니다.
     /// </summary>
     public class CardOpenPacket
     {
         public int    Type     { get; set; } = PacketType.CARD_OPEN;
         public int    PlayerId { get; set; }          // 뒤집은 사람
-        public string Nickname { get; set; } = "";
-        public int    FruitId  { get; set; }
         public int    Count    { get; set; }          // 과일 개수 1~5
         public string Symbol   { get; set; } = "";    // "●"
         public string Color    { get; set; } = "";    // "Red" (ConsoleColor 이름)

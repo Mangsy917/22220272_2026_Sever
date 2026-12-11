@@ -20,8 +20,7 @@ namespace HalliGalliServer
     ///
     ///  ★ Redis 가 없어도 서버는 뜹니다
     ///
-    ///    랭킹은 MySQL 에서 읽고(느리지만 정확), 판 저장도 그대로 됩니다.
-    ///    Redis 는 "빠른 사본" 일 뿐 원본은 MySQL 입니다.
+    ///    중복 로그인은 서버 메모리로 확인하고(OnlineUsers), 게임과 판 저장도 그대로 됩니다.
     /// ═══════════════════════════════════════════════
     /// </summary>
     public static class RedisCache
@@ -57,7 +56,7 @@ namespace HalliGalliServer
                 //        설정 = "127.0.0.1:6379,connectTimeout=3000,abortConnect=false"
                 //   2. GetDatabase().PingAsync() 로 왕복 시간을 잰다
                 //   3. "[Redis] 연결 성공 — PING 0.3ms" 를 출력한다
-                //   4. _mux 에 저장한다   ← 이게 있어야 랭킹이 Redis 를 씁니다
+                //   4. _mux 에 저장한다   ← 이게 있어야 OnlineUsers 가 Redis 를 씁니다
                 //
                 //   abortConnect=false : 처음에 못 붙어도 예외로 죽지 않고
                 //                        뒤에서 계속 다시 붙으려고 합니다.
