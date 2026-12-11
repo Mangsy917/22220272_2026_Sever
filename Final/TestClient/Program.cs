@@ -46,6 +46,43 @@ namespace TestClient
         private static readonly Dictionary<int, CardOpenPacket> _opened = new();            // 사람마다 맨 위에 공개된 카드
         private static readonly Queue<(string text, ConsoleColor color)> _log = new();
 
+        // ── 게임 화면 배치 (칸 단위) — 위쪽은 안내와 서버 문장, BOARD_Y 부터는 카드만 ──
+        private const int MIN_W   = 80;
+        private const int MIN_H   = 30;
+        private const int LOG_Y   = 9;
+        private const int LOG_ROWS = 3;
+        private const int BOARD_Y = 13;
+        private const int CARD_W  = 17;
+        private const int CARD_H  = 7;
+
+        /// <summary>카드 자리 — Dx 는 화면 가운데에서 떨어진 칸, Arrow 는 가운데에서 이 자리를 가리키는 화살표 (한 줄씩)</summary>
+        private record Seat(int Dx, int Y, params string[] Arrow);
+        private static readonly Seat BOTTOM = new(  0, BOARD_Y + 10, "┃", "▼");
+        private static readonly Seat LEFT   = new(-30, BOARD_Y + 5,  "◀━━━━");
+        private static readonly Seat TOP    = new(  0, BOARD_Y,      "▲", "┃");
+        private static readonly Seat RIGHT  = new( 30, BOARD_Y + 5,  "━━━━▶");
+
+        // 나(아래)부터 차례 순서대로 앉히는 자리. 아래 → 왼쪽 → 위 → 오른쪽이라 차례가 늘 시계방향으로 돕니다
+        private static readonly Dictionary<int, Seat[]> SEATS = new()
+        {
+            [2] = new[] { BOTTOM, TOP },
+            [3] = new[] { BOTTOM, LEFT, RIGHT },
+            [4] = new[] { BOTTOM, LEFT, TOP, RIGHT },
+        };
+
+        // 트럼프 카드처럼 개수마다 정해진 자리 (가로 0~2, 세로 0~2)
+        private static readonly (int col, int row)[][] PIPS =
+        {
+            new (int, int)[] { },
+            new[] { (1, 1) },
+            new[] { (1, 0), (1, 2) },
+            new[] { (1, 0), (1, 1), (1, 2) },
+            new[] { (0, 0), (2, 0), (0, 2), (2, 2) },
+            new[] { (0, 0), (2, 0), (1, 1), (0, 2), (2, 2) },
+        };
+
+        private static int _width, _height;      // 마지막으로 그렸을 때의 창 크기
+
         private static Socket _tcp = null!;
         private static volatile bool _connected;
 
@@ -116,6 +153,7 @@ namespace TestClient
                 // ReadKey 로 막아두면 연결이 끊겨도 키를 누를 때까지 모릅니다
                 if (!Console.KeyAvailable)
                 {
+                    if (Console.WindowWidth != _width || Console.WindowHeight != _height) Render();      // 창 크기가 바뀜
                     await Task.Delay(20);
                     continue;
                 }
@@ -305,11 +343,14 @@ namespace TestClient
             {
                 if (_screen == Screen.Login) return;
 
+                _width  = Console.WindowWidth;
+                _height = Console.WindowHeight;
                 Console.CursorVisible = false;
                 Console.Clear();
-                if      (_screen == Screen.Lobby) RenderLobby();
-                else if (_screen == Screen.Room)  RenderRoom();
-                else                              RenderGame();
+                if (_screen == Screen.Game) { RenderGame(); return; }      // 서버 문장까지 직접 배치합니다
+
+                if (_screen == Screen.Lobby) RenderLobby();
+                else                         RenderRoom();
 
                 Print("────────────────────────────────", ConsoleColor.DarkGray);
                 foreach (var (text, color) in _log) Print(text, color);
@@ -350,31 +391,96 @@ namespace TestClient
 
         private static void RenderGame()
         {
-            Print($"═══════════ {_room.RoomId}번 방 게임 중 ═══════════", ConsoleColor.Cyan);
-            PrintKeys("게임 조작", "Space 카드 뒤집기 (내 차례일 때) · Enter 벨");
-            Print("  게임 중에는 나갈 수 없습니다. 한 명이라도 접속이 끊기면 모두 로비로 돌아갑니다.", ConsoleColor.DarkGray);
+            if (_width < MIN_W || _height < MIN_H)
+            {
+                Print($"창이 작아서 게임 화면을 그릴 수 없습니다. 창을 키워 주세요. (지금 {_width}x{_height}, 최소 {MIN_W}x{MIN_H})", ConsoleColor.Red);
+                return;
+            }
 
-            PlayerCards? turn = _cards.Players.Find(p => p.PlayerId == _cards.TurnPlayerId);
+            // ── 위쪽 : 안내 · 차례 순서 · 서버 문장 ──
+            At(0, 0, $"═══════════ {_room.RoomId}번 방 게임 중 ═══════════", ConsoleColor.Cyan);
+            At(0, 1, "[게임 조작] Space 카드 뒤집기 (내 차례일 때) · Enter 벨", ConsoleColor.White);
+            At(0, 2, "  게임 중에는 나갈 수 없습니다. 한 명이라도 끊기면 모두 로비로 돌아갑니다.", ConsoleColor.DarkGray);
+
+            int y = LOG_Y;
+            foreach (var (text, color) in _log.TakeLast(LOG_ROWS)) At(0, y++, text, color);
+            At(0, LOG_Y - 1,   new string('─', MIN_W - 1), ConsoleColor.DarkGray);
+            At(0, BOARD_Y - 1, new string('─', MIN_W - 1), ConsoleColor.DarkGray);
+
+            List<PlayerCards> players = _cards.Players;      // 차례 순서
+            PlayerCards? turn = players.Find(p => p.PlayerId == _cards.TurnPlayerId);
             if (turn == null) return;      // 아직 CARD_COUNTS 가 오기 전
 
             bool mine = turn.PlayerId == _myId;
-            Print($"  지금 차례 : {turn.Nickname}{(mine ? " (나)" : "")}", mine ? ConsoleColor.Yellow : ConsoleColor.White);
-            Print("");
+            At(0, 3, $"  지금 차례 : {NameOf(turn)}", mine ? ConsoleColor.Yellow : ConsoleColor.White);
 
-            foreach (PlayerCards p in _cards.Players)
+            y = 4;
+            foreach (PlayerCards p in players)
             {
-                bool   now  = p == turn;
-                string name = p.Nickname + (p.PlayerId == _myId ? " (나)" : "");
-                Console.ForegroundColor = now ? ConsoleColor.White : ConsoleColor.Gray;
-                Console.Write($"{(now ? " >" : "  ")} {name}  남은 카드 {p.Count,2}장   ");
-
-                // 기호와 색은 서버가 DB 에서 읽어 보낸 값 그대로입니다
-                if (_opened.TryGetValue(p.PlayerId, out CardOpenPacket? card))
-                    Print(string.Join(" ", Enumerable.Repeat(card.Symbol, card.Count)),
-                          Enum.TryParse(card.Color, out ConsoleColor color) ? color : ConsoleColor.White);
-                else
-                    Print("-", ConsoleColor.DarkGray);
+                int wins = _room.Players.Find(r => r.PlayerId == p.PlayerId)?.Wins ?? 0;
+                At(0, y++, $"{(p == turn ? " >" : "  ")} {NameOf(p)}  남은 카드 {p.Count,2}장  ({wins}회 승리)",
+                   p == turn ? ConsoleColor.White : ConsoleColor.Gray);
             }
+
+            // ── 아래쪽 : 카드와 차례 화살표만 ──
+            int center = _width / 2;
+            int me     = players.FindIndex(p => p.PlayerId == _myId);
+            for (int i = 0; i < players.Count; i++)
+            {
+                PlayerCards p = players[(me + i) % players.Count];
+                Seat seat = SEATS[players.Count][i];
+                DrawCard(center + seat.Dx - CARD_W / 2, seat.Y, p, p == turn);
+                if (p != turn) continue;
+
+                string label = mine ? "내 차례" : $"{Fit(p.Nickname, CARD_W)} 차례";
+                ConsoleColor color = mine ? ConsoleColor.Yellow : ConsoleColor.White;
+                At(center - WidthOf(label) / 2, BOARD_Y + CARD_H, label, color);
+                for (int k = 0; k < seat.Arrow.Length; k++)
+                    At(center - seat.Arrow[k].Length / 2, BOARD_Y + CARD_H + 1 + k, seat.Arrow[k], color);
+            }
+        }
+
+        private static void DrawCard(int x, int y, PlayerCards p, bool isTurn)
+        {
+            ConsoleColor line = isTurn ? ConsoleColor.White : ConsoleColor.DarkGray;
+            string bar = new string('─', CARD_W - 2);
+            At(x, y, $"┌{bar}┐", line);
+            for (int i = 1; i < CARD_H - 1; i++)
+            {
+                At(x,              y + i, "│", line);
+                At(x + CARD_W - 1, y + i, "│", line);
+            }
+            At(x, y + CARD_H - 1, $"└{bar}┘", line);
+            At(x + 2, y, $" {Fit(NameOf(p), CARD_W - 6)} ", line);
+
+            // 기호와 색은 서버가 DB 에서 읽어 보낸 값 그대로입니다
+            if (!_opened.TryGetValue(p.PlayerId, out CardOpenPacket? card)) return;
+            ConsoleColor color = Enum.TryParse(card.Color, out ConsoleColor c) ? c : ConsoleColor.White;
+            foreach (var (col, row) in PIPS[card.Count])
+                At(x + 4 + col * 4, y + 1 + row * 2, card.Symbol, color);
+        }
+
+        private static string NameOf(PlayerCards p) => p.Nickname + (p.PlayerId == _myId ? " (나)" : "");
+
+        /// <summary>콘솔에서 차지하는 칸 수 — 한글은 두 칸</summary>
+        private static int WidthOf(string text) => text.Sum(c => c >= 0x2E80 ? 2 : 1);
+
+        private static string Fit(string text, int width)
+        {
+            while (WidthOf(text) > width) text = text[..^1];
+            return text;
+        }
+
+        /// <summary>정해진 자리에 쓰기</summary>
+        private static void At(int x, int y, string text, ConsoleColor color)
+        {
+            // 그리는 도중에 창이 줄면 자리가 없어집니다. 바로 뒤에 KeyLoopAsync 가 새 크기로 다시 그립니다
+            try { Console.SetCursorPosition(x, y); }
+            catch (ArgumentOutOfRangeException) { return; }
+
+            Console.ForegroundColor = color;
+            Console.Write(text);
+            Console.ResetColor();
         }
 
         private static void PrintKeys(string title, string keys)

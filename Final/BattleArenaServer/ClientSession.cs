@@ -37,6 +37,9 @@ namespace BattleArenaServer
         /// </summary>
         public int DbPlayerId { get; set; }
 
+        /// <summary>우승 횟수 — 로그인할 때 DB players.wins 에서 읽습니다</summary>
+        public int Wins { get; private set; }
+
         /// <summary>닉네임 최대 길이 — players.nickname VARCHAR(20) 과 같아야 합니다</summary>
         public const int MAX_NICKNAME = 20;
 
@@ -186,6 +189,7 @@ namespace BattleArenaServer
             }
 
             DbPlayerId = player.Id;
+            Wins       = player.Wins;
             Nickname   = player.Nickname;     // ★ DB 에 있는 이름이 진짜입니다
 
             string greeting = $"{Nickname}님, 환영합니다. (우승 {player.Wins}회)";

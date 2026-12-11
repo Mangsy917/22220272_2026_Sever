@@ -133,6 +133,7 @@ namespace BattleArenaServer
         public string Nickname { get; set; } = "";
         public bool   IsHost   { get; set; }
         public bool   IsReady  { get; set; }
+        public int    Wins     { get; set; }      // 지금까지 우승한 횟수
     }
 
     /// <summary>

@@ -591,6 +591,7 @@ namespace BattleArenaServer
                     Nickname = p.Nickname,
                     IsHost   = p == room.Host,
                     IsReady  = p.IsReady,
+                    Wins     = p.Wins,
                 }).ToList(),
             };
             foreach (var p in room.Players) _ = p.SendAsync(state);
