@@ -196,7 +196,6 @@ namespace BattleArenaServer
             Nickname   = player.Nickname;     // ★ DB 에 있는 이름이 진짜입니다
 
             string greeting = $"{Nickname}님, 환영합니다. (우승 {player.Wins}회)";
-            greeting += await LastMatchTextAsync(Nickname);    // MongoDB 연결 전에는 빈 문자열
 
             // ── 3. 로비 입장 ──
             GameServer.Instance.EnterLobby(this, greeting);
@@ -222,38 +221,6 @@ namespace BattleArenaServer
         // ═══════════════════════════════════════
         // 전송
         // ═══════════════════════════════════════
-        /// <summary>
-        /// [10주차] 인사말 뒤에 붙일 지난 판 기록 — " · 지난 판 2위 (18점 · 보석 2개)"
-        ///
-        /// MongoDB 가 없거나, 판 기록이 없거나, 실패하면 빈 문자열.
-        /// </summary>
-        private static async Task<string> LastMatchTextAsync(string nickname)
-        {
-            if (!MongoStore.IsAvailable) return "";
-
-            try
-            {
-                // ═══════════════════════════════════════
-                // TODO 6 : 로그인 인사에 지난 판 기록
-                //
-                //   1. var recent = await MatchLogRepository.RecentByNicknameAsync(nickname, 1);   ← TODO 3
-                //   2. 없으면 ""
-                //   3. 있으면 그 판의 players 중 내 것을 찾아서
-                //        LogPlayer me = recent[0].Players.Find(p => p.Nickname == nickname)!;
-                //        return $" · 지난 판 {me.Ranking}위 ({me.Score}점 · 보석 {me.Gems}개)";
-                // ═══════════════════════════════════════
-                var recent = await MatchLogRepository.RecentByNicknameAsync(nickname, 1);
-                if (recent.Count == 0) return "";
-
-                LogPlayer? me = recent[0].Players.Find(p => p.Nickname == nickname);
-                return me == null ? "" : $" · 지난 판 {me.Ranking}위 ({me.Score}점 · 보석 {me.Gems}개)";
-            }
-            catch (Exception)
-            {
-                return "";
-            }
-        }
-
         public async Task SendAsync(object packet)
         {
             if (!_isConnected) return;

@@ -2,6 +2,7 @@ using System;
 using System.Linq;
 using System.Threading.Channels;
 using System.Threading.Tasks;
+using MongoDB.Driver;
 using MySqlConnector;
 
 namespace BattleArenaServer
@@ -15,6 +16,11 @@ namespace BattleArenaServer
     ///
     ///  틱 안에서 저장을 기다리면 그동안 모든 방의 벨과 뒤집기가 멈춥니다.
     ///  DB 가 꺼져 있어도 게임은 그대로 진행되고, 결과는 DB 가 켜질 때까지 큐에서 기다립니다.
+    ///
+    ///  한 판의 저장 순서
+    ///    1. MariaDB   matches · match_results · wins  (원본, 트랜잭션)
+    ///    2. 화면      우승 횟수 갱신
+    ///    3. MongoDB   match_logs 문서 하나 (보조 기록. match_id = 1번의 matches.id)
     /// ═══════════════════════════════════════════════
     /// </summary>
     public class SaveQueue
@@ -36,11 +42,12 @@ namespace BattleArenaServer
             await foreach (MatchRecord m in _channel.Reader.ReadAllAsync())
             {
                 bool saved = false;
+                long matchId = 0;
                 for (int attempt = 1; !saved; attempt++)
                 {
                     try
                     {
-                        long matchId = await MatchRepository.SaveAsync(m);
+                        matchId = await MatchRepository.SaveAsync(m);
                         saved = true;
 
                         Console.ForegroundColor = ConsoleColor.Green;
@@ -70,7 +77,35 @@ namespace BattleArenaServer
                 }
 
                 // 저장 밖에서 부릅니다. 여기서 난 예외가 "저장 실패" 로 잡혀 같은 판을 두 번 저장하면 안 됩니다
-                if (saved) GameServer.Instance.UpdateWins(m);
+                if (!saved) continue;
+                GameServer.Instance.UpdateWins(m);
+                await SaveLogAsync(m, matchId);
+            }
+        }
+
+        /// <summary>
+        /// 판 기록을 MongoDB 에 — 실패해도 MariaDB 에는 이미 저장됐으니 로그만 남기고 넘어갑니다
+        /// (예외를 밖으로 내보내지 않습니다. 저장 작업자가 죽으면 그 뒤 판이 하나도 저장되지 않습니다)
+        /// </summary>
+        private static async Task SaveLogAsync(MatchRecord m, long matchId)
+        {
+            if (!MongoStore.IsConfigured) return;
+
+            try
+            {
+                await MongoStore.EnsureIndexAsync();
+                await MatchLogRepository.InsertAsync(MatchLog.From(m, matchId));
+                Console.WriteLine($"[Mongo] 판 번호 {matchId} 기록 저장");
+            }
+            catch (MongoWriteException ex) when (ex.WriteError.Category == ServerErrorCategory.DuplicateKey)
+            {
+                Console.WriteLine($"[Mongo] 판 번호 {matchId} 기록은 이미 있어서 넘어갑니다");
+            }
+            catch (Exception ex)
+            {
+                Console.ForegroundColor = ConsoleColor.Yellow;
+                Console.WriteLine($"[Mongo] 판 번호 {matchId} 기록 저장 실패 (MariaDB 에는 저장됨) : {ex.GetType().Name}");
+                Console.ResetColor();
             }
         }
     }

@@ -13,6 +13,8 @@ namespace BattleArenaServer
         public string Nickname  { get; set; } = "";
         public int    CardsLeft { get; set; }
         public int    Ranking   { get; set; }   // 공동 1등이면 모두 1
+        public int    BellOk    { get; set; }   // 벨 정답 횟수 — MongoDB 판 기록에만 넣습니다
+        public int    BellFail  { get; set; }
 
         /// <summary>저장한 뒤의 우승 횟수 — SaveAsync 가 채웁니다</summary>
         public int    Wins      { get; set; }

@@ -24,6 +24,8 @@ namespace BattleArenaServer
         private readonly Dictionary<int, Queue<Card>> _hands  = new Dictionary<int, Queue<Card>>();
         private readonly Dictionary<int, List<Card>>  _opened = new Dictionary<int, List<Card>>();      // 맨 뒤가 맨 위 카드
         private readonly Dictionary<int, long> _bellReadyAt   = new Dictionary<int, long>();            // 이 시각부터 벨을 칠 수 있음
+        private readonly Dictionary<int, int>  _bellOk        = new Dictionary<int, int>();             // 판 기록(MongoDB)에 남깁니다
+        private readonly Dictionary<int, int>  _bellFail      = new Dictionary<int, int>();
         private long _ignoreBellUntil;
         private int _turn;
 
@@ -38,6 +40,9 @@ namespace BattleArenaServer
 
         /// <summary>한 명이라도 손에 든 카드가 없으면 끝 — 뒤집어서든 오답 벌칙으로든</summary>
         public bool IsOver => _hands.Values.Any(hand => hand.Count == 0);
+
+        public int BellOk(int playerId)   => _bellOk[playerId];
+        public int BellFail(int playerId) => _bellFail[playerId];
 
         /// <summary>등수 — 나보다 카드가 많은 사람 수 + 1. 장수가 같으면 공동 등수 (1등, 1등, 3등)</summary>
         public int RankOf(int playerId) => 1 + _hands.Values.Count(hand => hand.Count > CountOf(playerId));
@@ -56,6 +61,8 @@ namespace BattleArenaServer
                 _hands[Order[i]]       = new Queue<Card>(cards.Skip(i * each).Take(each));
                 _opened[Order[i]]      = new List<Card>();
                 _bellReadyAt[Order[i]] = 0;
+                _bellOk[Order[i]]      = 0;
+                _bellFail[Order[i]]    = 0;
             }
             Excluded = cards.Length - each * Order.Length;
         }
@@ -98,9 +105,12 @@ namespace BattleArenaServer
                     pile.Clear();
                 }
                 _ignoreBellUntil = now + LATE_BELL_MS;
+                _bellOk[playerId]++;
             }
             else
             {
+                _bellFail[playerId]++;
+
                 // 카드가 모자라면 다음 차례인 사람부터 있는 만큼만 줍니다
                 int me = Array.IndexOf(Order, playerId);
                 for (int i = 1; i < Order.Length && hand.TryDequeue(out Card? card); i++)

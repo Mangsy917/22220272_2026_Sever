@@ -83,6 +83,9 @@ namespace BattleArenaServer
             if (await RedisCache.ConnectAsync())
                 await OnlineUsers.SyncAsync("서버 시작");
 
+            // 판 기록 (MongoDB) — 꺼져 있어도 서버는 뜨고, 게임과 MariaDB 저장은 그대로 됩니다
+            await MongoStore.ConnectAsync();
+
             // ── 3단계 : 대기 시작 (Listen) ──
             // 100 = 동시에 대기시킬 수 있는 접속 요청 수
             _listenSocket.Listen(100);
@@ -128,31 +131,6 @@ namespace BattleArenaServer
             }
         }
 
-        /// <summary>
-        /// 랭킹 · MongoDB 연결 — 아직 부르지 않습니다
-        /// 연결할 때 StartAsync 의 Redis 연결 다음에서 await 하면 됩니다.
-        /// </summary>
-        private async Task ConnectDatabasesAsync()
-        {
-            // ── 9주차 : 랭킹이 비어 있으면 MySQL 에서 채우기 ──
-            await RankingCache.EnsureFilledAsync("서버 시작");
-
-            //   Redis 를 재시작하면 데이터가 비어 있을 수 있습니다 → 다시 붙는 순간 확인
-            RedisCache.Reconnected += () => _ = RankingCache.EnsureFilledAsync("재연결");
-
-            // ── 10주차 : MongoDB 연결 (판 로그) ──
-            //   MongoDB 가 없어도 서버는 뜹니다. 판 로그만 남지 않습니다.
-            try
-            {
-                if (await MongoStore.ConnectAsync())
-                    Console.WriteLine($"[Mongo] 판 로그 {await MatchLogRepository.CountAsync()}개");
-            }
-            catch (NotImplementedException ex)
-            {
-                Console.WriteLine($"[Mongo] {ex.Message} 이 아직 비어 있습니다. MongoDB 없이 시작합니다.");
-            }
-        }
-
         // ═══════════════════════════════════════
         // [8주차] 서버 콘솔 명령
         //
@@ -160,8 +138,6 @@ namespace BattleArenaServer
         //   rankdb   랭킹 TOP 10 — MySQL 에서 (8주차 그대로, 비교용)
         //   rebuild  Redis 랭킹을 MySQL 로 다시 채우기
         //   who    지금 접속자
-        //   log 닉네임     최근 판 5개 — MongoDB (10주차)
-        //   replay 판번호  그 판에 일어난 일 — MongoDB (10주차)
         // ═══════════════════════════════════════
         private async Task ConsoleCommandLoopAsync()
         {
@@ -171,20 +147,6 @@ namespace BattleArenaServer
             {
                 string? line = await Task.Run(() => Console.ReadLine());
                 if (line == null) return;            // 입력이 없는 환경(서비스 등)
-
-                // ── 10주차 : 인자가 있는 명령 (log 홍길동 · replay 7) ──
-                string trimmed = line.Trim();
-                if (trimmed.StartsWith("log "))
-                {
-                    await PrintRecentLogsAsync(trimmed.Substring(4).Trim());
-                    continue;
-                }
-                if (trimmed.StartsWith("replay "))
-                {
-                    if (long.TryParse(trimmed.Substring(7).Trim(), out long id)) await PrintReplayAsync(id);
-                    else Console.WriteLine("  사용법 : replay 판번호   (예 : replay 7)");
-                    continue;
-                }
 
                 switch (line.Trim().ToLower())
                 {
@@ -210,56 +172,9 @@ namespace BattleArenaServer
 
                     default:
                         Console.WriteLine("  명령 : rank (Redis 랭킹) · rankdb (MySQL 랭킹) · rebuild (Redis 다시 채우기) · who (접속자)");
-                        Console.WriteLine("         log 닉네임 (최근 판 5개 · MongoDB) · replay 판번호 (판 다시 보기 · MongoDB)");
                         break;
                 }
             }
-        }
-
-        // ── 10주차 : 판 로그 (MongoDB) ──
-        private static async Task PrintRecentLogsAsync(string nickname)
-        {
-            if (!MongoStore.IsAvailable) { Console.WriteLine("  MongoDB 가 연결되어 있지 않습니다."); return; }
-            try
-            {
-                var sw = System.Diagnostics.Stopwatch.StartNew();
-                var logs = await MatchLogRepository.RecentByNicknameAsync(nickname, 5);
-                Console.WriteLine($"  ── {nickname} 의 최근 판 {logs.Count}개 (MongoDB · {sw.Elapsed.TotalMilliseconds:0.0}ms) ──");
-                foreach (var log in logs)
-                {
-                    var me = log.Players.Find(p => p.Nickname == nickname);
-                    if (me == null) continue;
-                    Console.WriteLine($"  판번호 {log.MatchId,4} · {log.EndedAt.ToLocalTime():MM-dd HH:mm} · {me.Ranking}위/{log.Players.Count}명 · {me.Score,3}점 · 코인 {me.Coins} · 보석 {me.Gems} · 사건 {log.Events.Count}개");
-                }
-                if (logs.Count == 0) Console.WriteLine("  판 기록이 없습니다.");
-            }
-            catch (NotImplementedException ex) { Console.WriteLine($"  {ex.Message} 이 비어 있습니다."); }
-            catch (Exception ex) { Console.WriteLine($"  읽지 못했습니다 : {ex.GetType().Name}"); }
-        }
-
-        private static async Task PrintReplayAsync(long matchId)
-        {
-            if (!MongoStore.IsAvailable) { Console.WriteLine("  MongoDB 가 연결되어 있지 않습니다."); return; }
-            try
-            {
-                MatchLog? log = await MatchLogRepository.FindByMatchIdAsync(matchId);
-                if (log == null) { Console.WriteLine($"  판번호 {matchId} 의 로그가 없습니다."); return; }
-
-                Console.WriteLine($"  ── 판번호 {log.MatchId} ({log.RoundNo}판) · {log.StartedAt.ToLocalTime():HH:mm:ss} ~ {log.EndedAt.ToLocalTime():HH:mm:ss} ──");
-                foreach (var e in log.Events)
-                {
-                    string what = e.Type switch
-                    {
-                        "pickup" => $"{e.Who} 이(가) {(e.Item == "gem" ? "보석" : "코인")} 획득 +{e.Points} ({e.X},{e.Y})",
-                        "lead"   => $"★ {e.Who} 선두! ({e.Score}점)",
-                        _        => $"{e.Type} {e.Who}",
-                    };
-                    Console.WriteLine($"  {e.T,5:0.0}s  {what}");
-                }
-                Console.WriteLine("  결과 : " + string.Join(" · ", log.Players.ConvertAll(p => $"{p.Ranking}위 {p.Nickname} {p.Score}점")));
-            }
-            catch (NotImplementedException ex) { Console.WriteLine($"  {ex.Message} 가 비어 있습니다."); }
-            catch (Exception ex) { Console.WriteLine($"  읽지 못했습니다 : {ex.GetType().Name}"); }
         }
 
         // ── 9주차 : rank 는 Redis 에서 ──
@@ -629,6 +544,8 @@ namespace BattleArenaServer
                     Nickname  = p.Nickname,
                     CardsLeft = game.CountOf(p.PlayerId),
                     Ranking   = game.RankOf(p.PlayerId),
+                    BellOk    = game.BellOk(p.PlayerId),
+                    BellFail  = game.BellFail(p.PlayerId),
                 }).ToList(),
             });
 
