@@ -16,9 +16,12 @@ namespace TestClient
     ///  받기  ReceiveLoopAsync 가 비동기로 따로 돕니다
     ///  입력  Main 이 키를 읽어서 서버로 보냅니다
     ///
-    ///  화면  로그인 → 로비(방 목록) ⇄ 방
-    ///        로비와 방은 서버가 정합니다.
-    ///        ROOM_LIST 를 받으면 로비, ROOM_STATE 를 받으면 방 화면입니다.
+    ///  화면  로그인 ⇄ 로비(방 목록) ⇄ 대기실 ⇄ 게임
+    ///        어느 화면인지는 서버가 보낸 패킷으로 정해집니다.
+    ///          LOGOUT_RESULT  로그인
+    ///          ROOM_LIST      로비
+    ///          ROOM_STATE     Started 가 false 면 대기실, true 면 게임
+    ///        조작 키와 안내줄도 화면마다 다릅니다.
     /// ═══════════════════════════════════════════════
     /// </summary>
     public static class Program
@@ -27,7 +30,7 @@ namespace TestClient
         private const int    TCP_PORT  = 7777;
         private const int    MAX_LOG   = 8;
 
-        private enum Screen { Login, Lobby, Room }
+        private enum Screen { Login, Lobby, Room, Game }
 
         // 받는 쪽과 입력 쪽이 동시에 화면을 씁니다.
         // 출력 · 색 바꾸기와 아래 화면 상태는 전부 이 잠금 안에서만 다룹니다.
@@ -50,7 +53,6 @@ namespace TestClient
         {
             Console.OutputEncoding = Encoding.UTF8;      // 한글 · ● ■ ▲ ★ 이 깨지지 않게
             Console.Title = "할리갈리";
-            Print("═══════════ 할리갈리 ═══════════", ConsoleColor.Cyan);
 
             _tcp = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
             try
@@ -59,7 +61,7 @@ namespace TestClient
                 _connected = true;
                 _ = ReceiveLoopAsync();
 
-                if (await LoginAsync()) await KeyLoopAsync();
+                while (await LoginAsync() && await KeyLoopAsync()) { }      // 로그아웃하면 다시 로그인으로
                 Console.CursorVisible = true;
                 if (_connected) { _tcp.Close(); return; }      // Q 로 종료
             }
@@ -76,6 +78,9 @@ namespace TestClient
         /// <summary>성공할 때까지 아이디를 다시 묻습니다. 연결이 끊기면 false</summary>
         private static async Task<bool> LoginAsync()
         {
+            Console.CursorVisible = true;
+            Print("═══════════ 할리갈리 로그인 ═══════════", ConsoleColor.Cyan);
+
             while (_connected)
             {
                 Print("");
@@ -98,10 +103,13 @@ namespace TestClient
         // ═══════════════════════════════════════
         // 키 입력 (메인)
         // ═══════════════════════════════════════
-        private static async Task KeyLoopAsync()
+        /// <summary>로그아웃하면 true, 종료(Q)하거나 연결이 끊기면 false</summary>
+        private static async Task<bool> KeyLoopAsync()
         {
             while (_connected)
             {
+                lock (_consoleLock) { if (_screen == Screen.Login) return true; }
+
                 // ReadKey 로 막아두면 연결이 끊겨도 키를 누를 때까지 모릅니다
                 if (!Console.KeyAvailable)
                 {
@@ -111,16 +119,18 @@ namespace TestClient
 
                 // KeyChar 가 아니라 Key 로 봐야 한글 입력 상태에서도 R · Z 가 먹습니다
                 ConsoleKey key = Console.ReadKey(intercept: true).Key;
-                if (key == ConsoleKey.Q) return;
-
                 Screen screen;
                 int    roomId;
                 lock (_consoleLock) { screen = _screen; roomId = _selectedRoomId; }
+
+                // 게임 중에는 실수로 나가지 않게 Q 도 막습니다 (한 명만 나가도 모두의 게임이 끝납니다)
+                if (key == ConsoleKey.Q && screen != Screen.Game) return false;
 
                 if (screen == Screen.Lobby)
                 {
                     switch (key)
                     {
+                        case ConsoleKey.L:         await SendAsync(new LogoutPacket()); break;
                         case ConsoleKey.C:         await SendAsync(new RoomCreatePacket()); break;
                         case ConsoleKey.UpArrow:   MoveSelection(-1); break;
                         case ConsoleKey.DownArrow: MoveSelection(+1); break;
@@ -133,13 +143,20 @@ namespace TestClient
                 {
                     switch (key)
                     {
-                        case ConsoleKey.R:        await SendAsync(new ReadyPacket());     break;
-                        case ConsoleKey.Z:        await SendAsync(new RoomLeavePacket()); break;
+                        case ConsoleKey.R: await SendAsync(new ReadyPacket());     break;
+                        case ConsoleKey.Z: await SendAsync(new RoomLeavePacket()); break;
+                    }
+                }
+                else if (screen == Screen.Game)
+                {
+                    switch (key)
+                    {
                         case ConsoleKey.Spacebar: AddLog("카드 뒤집기는 아직 만들지 않았습니다.", ConsoleColor.DarkGray); break;
                         case ConsoleKey.Enter:    AddLog("벨은 아직 만들지 않았습니다.", ConsoleColor.DarkGray); break;
                     }
                 }
             }
+            return false;
         }
 
         private static void MoveSelection(int step)
@@ -195,10 +212,24 @@ namespace TestClient
                     var login = JsonConvert.DeserializeObject<LoginResultPacket>(json)!;
                     if (login.Success)
                     {
-                        lock (_consoleLock) _myId = login.PlayerId;
+                        lock (_consoleLock)
+                        {
+                            _myId  = login.PlayerId;
+                            _rooms = new List<RoomInfo>();
+                            ShowScreen(Screen.Lobby);
+                        }
                         AddLog(login.Message, ConsoleColor.Green);
                     }
                     _loginResult.TrySetResult(login);
+                    break;
+
+                case PacketType.LOGOUT_RESULT:
+                    lock (_consoleLock)
+                    {
+                        _log.Clear();
+                        Console.Clear();
+                        _screen = Screen.Login;      // KeyLoopAsync 가 보고 로그인으로 돌아갑니다
+                    }
                     break;
 
                 case PacketType.ROOM_LIST:
@@ -218,7 +249,7 @@ namespace TestClient
                     lock (_consoleLock)
                     {
                         _room = state;
-                        ShowScreen(Screen.Room);
+                        ShowScreen(state.Started ? Screen.Game : Screen.Room);
                     }
                     break;
 
@@ -234,8 +265,7 @@ namespace TestClient
         // ═══════════════════════════════════════
         private static void ShowScreen(Screen screen)
         {
-            // 로비 ⇄ 방을 오갈 때만 지난 메시지를 지웁니다 (로그인 인사는 남깁니다)
-            if (_screen != screen && _screen != Screen.Login) _log.Clear();
+            if (_screen != screen) _log.Clear();      // 지난 화면의 메시지는 남기지 않습니다
             _screen = screen;
             Render();
         }
@@ -269,8 +299,7 @@ namespace TestClient
         private static void RenderLobby()
         {
             Print("═══════════ 할리갈리 로비 ═══════════", ConsoleColor.Cyan);
-            Print("C 방 만들기 · ↑↓ 방 고르기 · Enter 들어가기 · Q 종료");
-            Print("");
+            PrintKeys("로비 조작", "↑↓ 방 선택 · Enter 들어가기 · C 방 만들기 · L 로그아웃 · Q 종료");
 
             if (_rooms.Count == 0) Print("  열린 방이 없습니다. C 를 눌러 방을 만드세요.", ConsoleColor.DarkGray);
             foreach (RoomInfo r in _rooms)
@@ -287,17 +316,34 @@ namespace TestClient
             RoomPlayer? me = _room.Players.Find(p => p.PlayerId == _myId);
             string readyKey = me?.IsHost == true ? "게임 시작" : me?.IsReady == true ? "준비 취소" : "준비";
 
-            Print($"═══════════ {_room.RoomId}번 방 ({(_room.Started ? "게임 중" : "대기 중")}) ═══════════", ConsoleColor.Cyan);
-            Print($"{(_room.Started ? "" : $"R {readyKey} · ")}Space 카드 뒤집기 · Enter 벨 · Z 방 나가기 · Q 종료");
-            Print("");
+            Print($"═══════════ {_room.RoomId}번 방 {(_room.Started ? "게임 중" : "대기실")} ═══════════", ConsoleColor.Cyan);
+            if (_room.Started)
+            {
+                PrintKeys("게임 조작", "Space 카드 뒤집기 · Enter 벨");
+                Print("  게임 중에는 나갈 수 없습니다. 한 명이라도 접속이 끊기면 모두 로비로 돌아갑니다.", ConsoleColor.DarkGray);
+            }
+            else PrintKeys("대기실 조작", $"R {readyKey} · Z 방 나가기 · Q 종료");
             Print($"  현재 인원 {_room.Players.Count}/{_room.MaxPlayers}명");
 
             foreach (RoomPlayer p in _room.Players)
             {
+                // 준비 표시는 대기실에서만 의미가 있습니다
+                if (_room.Started)
+                {
+                    Print($"  {p.Nickname}{(p.PlayerId == _myId ? " (나)" : "")}");
+                    continue;
+                }
+
                 string mark = p.IsHost ? "[방장]" : p.IsReady ? "[준비]" : "[대기]";
                 ConsoleColor color = p.IsHost ? ConsoleColor.Magenta : p.IsReady ? ConsoleColor.Green : ConsoleColor.Gray;
                 Print($"  {mark} {p.Nickname}{(p.PlayerId == _myId ? " (나)" : "")}", color);
             }
+        }
+
+        private static void PrintKeys(string title, string keys)
+        {
+            Print($"[{title}] {keys}", ConsoleColor.White);
+            Print("");
         }
 
         private static void Print(string text, ConsoleColor? color = null)

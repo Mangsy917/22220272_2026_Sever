@@ -16,6 +16,7 @@ namespace BattleArenaServer
         public const int ROOM_CREATE = 6;
         public const int ROOM_JOIN   = 7;
         public const int ROOM_LEAVE  = 8;
+        public const int LOGOUT      = 9;
 
         // ── 할리갈리 : 서버 → 클라이언트 ──
         public const int LOGIN_RESULT   = 50;
@@ -26,6 +27,7 @@ namespace BattleArenaServer
         public const int GAME_RESULT    = 55;
         public const int ROOM_LIST      = 56;
         public const int ROOM_STATE     = 57;
+        public const int LOGOUT_RESULT  = 58;
 
         // ── 배틀아레나 : GameLoop · SaveQueue 를 할리갈리로 바꿀 때 같이 지웁니다 ──
         public const int CHAT_ECHO   = 12;
@@ -46,6 +48,11 @@ namespace BattleArenaServer
     {
         public int    Type     { get; set; } = PacketType.LOGIN;
         public string Nickname { get; set; } = "";
+    }
+
+    public class LogoutPacket
+    {
+        public int Type { get; set; } = PacketType.LOGOUT;
     }
 
     public class RoomCreatePacket
@@ -92,6 +99,15 @@ namespace BattleArenaServer
         public int    PlayerId { get; set; }
         public string Nickname { get; set; } = "";   // 서버가 확정한 닉네임
         public string Message  { get; set; } = "";
+    }
+
+    /// <summary>
+    /// 로그아웃 완료 — 연결은 그대로이고, 이 뒤로는 방 목록이 오지 않습니다
+    /// 이 패킷을 받으면 클라이언트는 로그인 화면입니다.
+    /// </summary>
+    public class LogoutResultPacket
+    {
+        public int Type { get; set; } = PacketType.LOGOUT_RESULT;
     }
 
     /// <summary>방 목록의 한 줄</summary>

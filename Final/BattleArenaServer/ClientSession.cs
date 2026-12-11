@@ -93,9 +93,6 @@ namespace BattleArenaServer
         /// </summary>
         public int DbPlayerId { get; set; }
 
-        /// <summary>DB 에 저장된 최고 점수 (로그인할 때 읽어 옴)</summary>
-        public int BestScore { get; set; }
-
         /// <summary>이번 판에 먹은 코인 · 보석 개수</summary>
         public int Coins { get; set; }
         public int Gems  { get; set; }
@@ -141,7 +138,7 @@ namespace BattleArenaServer
             }
             finally
             {
-                Disconnect();
+                await DisconnectAsync();
             }
         }
 
@@ -178,6 +175,10 @@ namespace BattleArenaServer
                     GameServer.Instance.LeaveRoom(this);
                     break;
 
+                case PacketType.LOGOUT:
+                    if (GameServer.Instance.Logout(this)) await ReleaseAccountAsync();
+                    break;
+
                 default:
                     Console.WriteLine($"[경고] 모르는 패킷 타입: {type}");
                     break;
@@ -187,7 +188,7 @@ namespace BattleArenaServer
         /// <summary>
         /// 로그인 처리
         ///
-        /// ── 8주차 : DB 에서 플레이어를 찾거나 만듭니다 ──
+        /// ── DB players 에 등록된 아이디만 들어올 수 있습니다 ──
         ///
         ///   여기서는 await 로 DB 를 기다려도 됩니다.
         ///   이 함수는 "이 사람 전용" 수신 루프에서 돌기 때문에
@@ -196,7 +197,7 @@ namespace BattleArenaServer
         /// </summary>
         private async Task HandleLoginAsync(string json)
         {
-            if (IsLoggedIn) return;      // 성공한 뒤에는 닉네임을 바꿀 수 없습니다
+            if (IsLoggedIn) return;      // 아이디를 바꾸려면 먼저 로그아웃해야 합니다
 
             LoginPacket? login = JsonConvert.DeserializeObject<LoginPacket>(json);
             if (login == null) return;
@@ -206,118 +207,70 @@ namespace BattleArenaServer
             //   DB 까지 가기 전에 서버가 먼저 막습니다.
             //   줄바꿈 같은 제어 문자는 다른 사람 콘솔 화면을 깨뜨리므로 뺍니다.
             string nick = string.Concat((login.Nickname ?? "").Where(c => !char.IsControl(c))).Trim();
-            if (nick.Length == 0)            nick = $"Player{PlayerId}";
+            if (nick.Length == 0)
+            {
+                await RejectLoginAsync("아이디를 입력해 주세요.");
+                return;
+            }
             if (nick.Length > MAX_NICKNAME)  nick = nick.Substring(0, MAX_NICKNAME);
 
-            Nickname = nick;
-            string greeting;
-
-            // ── 2. DB 에서 찾거나 만들기 ──
-            if (Db.IsAvailable)
+            // ── 2. DB 에서 찾기 ──
+            PlayerRecord? player;
+            try
             {
-                try
-                {
-                    PlayerRecord player = await PlayerRepository.LoginAsync(nick);
-
-                    // ── 같은 계정이 이미 접속해 있으면 막기 ──
-                    //   한 판에 같은 플레이어가 두 줄이면 match_results 의 기본키가 겹쳐
-                    //   그 판 저장이 통째로 실패합니다.
-                    //   "확인하고 등록" 을 한 번에(TryAdd) 해야 두 명이 동시에 들어와도 안 겹칩니다.
-                    if (!GameServer.Instance.TryClaimAccount(player.Id, PlayerId))
-                    {
-                        Console.WriteLine($"[로그인] 거부 — {player.Nickname} 은(는) 이미 접속 중");
-                        await RejectLoginAsync($"{player.Nickname} 계정은 이미 접속 중입니다.");
-                        return;
-                    }
-
-                    DbPlayerId = player.Id;
-                    Nickname   = player.Nickname;     // ★ DB 에 있는 이름이 진짜입니다
-                    BestScore  = player.BestScore;
-
-                    greeting = player.GamesPlayed == 0
-                        ? $"{Nickname}님, 처음 오셨네요! 환영합니다."
-                        : $"{Nickname}님, 다시 오셨네요! 최고 점수 {player.BestScore}점 · {player.GamesPlayed}판";
-
-                    // ── 9주차 : 전체 순위 붙이기 (Redis) ──
-                    greeting += await RankTextAsync(Nickname);
-
-                    // ── 10주차 : 지난 판 기록 붙이기 (MongoDB) ──
-                    greeting += await LastMatchTextAsync(Nickname);
-                }
-                catch (NotImplementedException ex)
-                {
-                    // 아직 TODO 를 안 채운 경우
-                    Console.WriteLine($"[DB] {ex.Message} 가 비어 있습니다 — 손님으로 입장");
-                    DbPlayerId = 0;
-                    greeting   = $"{Nickname}님, 환영합니다. (서버 로그인 코드 작성 중 — 저장되지 않습니다)";
-                }
-                catch (Exception ex)
-                {
-                    // DB 가 죽어 있어도 게임은 됩니다. 저장만 안 됩니다.
-                    Console.WriteLine($"[DB] 로그인 실패 — 손님으로 입장 : {ex.Message}");
-                    DbPlayerId = 0;
-                    greeting   = $"{Nickname}님, 환영합니다. (DB 연결 실패 — 이번 판은 저장되지 않습니다)";
-                }
+                player = await PlayerRepository.FindByNicknameAsync(nick);
             }
-            else
+            catch (Exception ex)
             {
-                greeting = $"{Nickname}님, 환영합니다.";
-            }
-
-            // ── 3. 로비 입장 — 중복 닉네임은 GameServer 가 판단합니다 ──
-            string? reason = GameServer.Instance.TryLogin(this, greeting);
-            if (reason != null)
-            {
-                Console.WriteLine($"[로그인] 거부 — {Nickname} : {reason}");
-                await RejectLoginAsync(reason);
+                // 확인할 수 없으면 들여보내지 않습니다. DB 가 돌아오면 다시 시도할 수 있습니다.
+                Console.WriteLine($"[DB] 아이디 확인 실패 : {ex.Message}");
+                await RejectLoginAsync("DB 에 연결할 수 없어 아이디를 확인하지 못했습니다.");
                 return;
             }
 
+            if (player == null)
+            {
+                await RejectLoginAsync($"등록되지 않은 아이디입니다 : {nick}");
+                return;
+            }
+
+            // ── 같은 계정이 이미 접속해 있으면 막기 ──
+            if (!await OnlineUsers.TryEnterAsync(player.Nickname))
+            {
+                await RejectLoginAsync($"{player.Nickname} 은(는) 이미 접속 중입니다.");
+                return;
+            }
+
+            DbPlayerId = player.Id;
+            Nickname   = player.Nickname;     // ★ DB 에 있는 이름이 진짜입니다
+
+            string greeting = $"{Nickname}님, 환영합니다. (우승 {player.Wins}회)";
+            greeting += await LastMatchTextAsync(Nickname);    // MongoDB 연결 전에는 빈 문자열
+
+            // ── 3. 로비 입장 ──
+            GameServer.Instance.EnterLobby(this, greeting);
             Console.WriteLine($"[로그인] {Nickname} (접속번호 {PlayerId} · DB id {DbPlayerId})");
         }
 
         /// <summary>거부만 하고 연결은 유지합니다 — 클라이언트가 다른 아이디로 다시 시도합니다</summary>
         private async Task RejectLoginAsync(string reason)
         {
-            // 거부된 아이디의 계정을 잡고 있으면 그 아이디로 아무도 못 들어옵니다
-            if (DbPlayerId != 0)
-            {
-                GameServer.Instance.ReleaseAccount(DbPlayerId, PlayerId);
-                DbPlayerId = 0;
-            }
+            Console.WriteLine($"[로그인] 거부 (접속번호 {PlayerId}) : {reason}");
+
             await SendAsync(new LoginResultPacket { Success = false, Message = reason });
+        }
+
+        /// <summary>이 아이디로 다시 로그인할 수 있게 풀어 줍니다</summary>
+        private async Task ReleaseAccountAsync()
+        {
+            if (DbPlayerId == 0) return;      // 로그인한 적이 없음
+            DbPlayerId = 0;
+            await OnlineUsers.LeaveAsync(Nickname);
         }
 
         // ═══════════════════════════════════════
         // 전송
         // ═══════════════════════════════════════
-        /// <summary>
-        /// [9주차] 인사말 뒤에 붙일 전체 순위 — " · 전체 2위"
-        ///
-        /// Redis 가 없거나, 랭킹에 없거나(판을 안 해 봄), 실패하면 빈 문자열.
-        /// ★ 순위 하나 못 읽었다고 로그인이 실패하면 안 됩니다.
-        /// </summary>
-        private static async Task<string> RankTextAsync(string nickname)
-        {
-            if (!RedisCache.IsAvailable) return "";
-
-            try
-            {
-                // ═══════════════════════════════════════
-                // [9주차 TODO 7 · 완성] 로그인 인사에 전체 순위
-                //
-                //   int? rank = await RankingCache.RankOfAsync(nickname);
-                //   rank 가 있으면 " · 전체 N위", 없으면 ""
-                // ═══════════════════════════════════════
-                int? rank = await RankingCache.RankOfAsync(nickname);
-                return rank == null ? "" : $" · 전체 {rank}위";
-            }
-            catch (Exception)
-            {
-                return "";
-            }
-        }
-
         /// <summary>
         /// [10주차] 인사말 뒤에 붙일 지난 판 기록 — " · 지난 판 2위 (18점 · 보석 2개)"
         ///
@@ -360,8 +313,8 @@ namespace BattleArenaServer
             }
             catch
             {
-                // 여기서 바로 Disconnect 하면 방 정보를 보내는 도중에 방 인원이 바뀝니다.
-                // 소켓만 닫으면 RunAsync 의 수신이 끝나면서 Disconnect 를 부릅니다.
+                // 여기서 바로 연결을 정리하면 방 정보를 보내는 도중에 방 인원이 바뀝니다.
+                // 소켓만 닫으면 RunAsync 의 수신이 끝나면서 DisconnectAsync 를 부릅니다.
                 _socket.Close();
             }
         }
@@ -369,7 +322,7 @@ namespace BattleArenaServer
         // ═══════════════════════════════════════
         // 연결 종료
         // ═══════════════════════════════════════
-        public void Disconnect()
+        private async Task DisconnectAsync()
         {
             if (!_isConnected) return;
             _isConnected = false;
@@ -385,8 +338,7 @@ namespace BattleArenaServer
 
             // 서버에서 제거 (다른 사람들에게 퇴장 알림까지)
             GameServer.Instance.RemoveSession(PlayerId);
-            if (DbPlayerId != 0)
-                GameServer.Instance.ReleaseAccount(DbPlayerId, PlayerId);
+            await ReleaseAccountAsync();
         }
     }
 }

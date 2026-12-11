@@ -65,6 +65,18 @@ namespace BattleArenaServer
             IPEndPoint endPoint = new IPEndPoint(IPAddress.Any, PORT);
             _listenSocket.Bind(endPoint);
 
+            // ── DB 연결 ──
+            //   포트를 잡은 뒤에 해야 합니다. 서버를 실수로 두 번 켰을 때,
+            //   포트를 못 잡고 꺼질 서버가 hg:online 을 지우면 안 됩니다.
+
+            // 아이디 확인 (MariaDB)
+            await Db.CheckAsync();
+
+            // 중복 로그인 확인 (Redis) — 꺼져 있어도 서버는 뜨고, 그동안은 서버 메모리로 확인합니다
+            RedisCache.Reconnected += () => _ = OnlineUsers.SyncAsync("재연결");
+            if (await RedisCache.ConnectAsync())
+                await OnlineUsers.SyncAsync("서버 시작");
+
             // ── 3단계 : 대기 시작 (Listen) ──
             // 100 = 동시에 대기시킬 수 있는 접속 요청 수
             _listenSocket.Listen(100);
@@ -94,27 +106,16 @@ namespace BattleArenaServer
         }
 
         /// <summary>
-        /// DB 연결 — 아직 부르지 않습니다
-        /// 연결할 때 StartAsync 의 PrintBanner() 다음에서 await 하면 됩니다.
+        /// 판 저장 · 랭킹 · MongoDB 연결 — 아직 부르지 않습니다
+        /// 연결할 때 StartAsync 의 Redis 연결 다음에서 await 하면 됩니다.
         /// </summary>
         private async Task ConnectDatabasesAsync()
         {
-            // ── 8주차 : DB 확인 → 저장 작업자 시작 ──
-            //   DB 가 없어도 서버는 뜹니다. 게임은 되고 저장만 안 됩니다.
-            await Db.CheckAsync();
+            // ── 8주차 : 저장 작업자 시작 ──
             _ = _saveQueue.RunAsync();
 
-            // ── 9주차 : Redis 연결 → 랭킹이 비어 있으면 MySQL 에서 채우기 ──
-            //   Redis 가 없어도 서버는 뜹니다. 랭킹만 MySQL 에서 읽습니다.
-            try
-            {
-                if (await RedisCache.ConnectAsync())
-                    await RankingCache.EnsureFilledAsync("서버 시작");
-            }
-            catch (NotImplementedException ex)
-            {
-                Console.WriteLine($"[Redis] {ex.Message} 이 아직 비어 있습니다. Redis 없이 시작합니다.");
-            }
+            // ── 9주차 : 랭킹이 비어 있으면 MySQL 에서 채우기 ──
+            await RankingCache.EnsureFilledAsync("서버 시작");
 
             //   Redis 를 재시작하면 데이터가 비어 있을 수 있습니다 → 다시 붙는 순간 확인
             RedisCache.Reconnected += () => _ = RankingCache.EnsureFilledAsync("재연결");
@@ -327,7 +328,7 @@ namespace BattleArenaServer
                 if (!_sessions.TryRemove(playerId, out ClientSession? left)) return;
                 Console.WriteLine($"[현재 접속자] {_sessions.Count}명");
 
-                LeaveRoom(left);
+                RemoveFromRoom(left);
             }
         }
 
@@ -335,16 +336,11 @@ namespace BattleArenaServer
         // 로그인 → 로비
         // ═══════════════════════════════════════
 
-        /// <summary>성공하면 null, 거부하면 이유를 돌려줍니다</summary>
-        public string? TryLogin(ClientSession session, string greeting)
+        /// <summary>아이디 확인이 끝난 사람을 로비에 들입니다 (확인은 ClientSession.HandleLoginAsync)</summary>
+        public void EnterLobby(ClientSession session, string greeting)
         {
             lock (_roomLock)
             {
-                // 대소문자를 구분하지 않는 건 MySQL players.nickname UNIQUE 와 맞춘 것입니다
-                if (_sessions.Values.Any(s => s.IsLoggedIn &&
-                        string.Equals(s.Nickname, session.Nickname, StringComparison.OrdinalIgnoreCase)))
-                    return $"{session.Nickname} 은(는) 이미 접속 중입니다.";
-
                 session.IsLoggedIn = true;
                 _ = session.SendAsync(new LoginResultPacket
                 {
@@ -354,7 +350,20 @@ namespace BattleArenaServer
                     Message  = greeting,
                 });
                 _ = session.SendAsync(MakeRoomList());
-                return null;
+            }
+        }
+
+        /// <summary>연결은 유지하고 로그인 전 상태로 되돌립니다 — 로비에서만 됩니다</summary>
+        public bool Logout(ClientSession session)
+        {
+            lock (_roomLock)
+            {
+                if (!session.IsLoggedIn || session.Room != null) return false;
+
+                session.IsLoggedIn = false;
+                Console.WriteLine($"[로그아웃] {session.Nickname} (접속번호 {session.PlayerId})");
+                _ = session.SendAsync(new LogoutResultPacket());
+                return true;
             }
         }
 
@@ -407,39 +416,64 @@ namespace BattleArenaServer
             SendSystem(room, $"{session.Nickname}님이 들어왔습니다.");
         }
 
-        /// <summary>Z 키로 나가거나 연결이 끊겼을 때</summary>
+        /// <summary>Z 키 — 게임 중에는 나갈 수 없습니다</summary>
         public void LeaveRoom(ClientSession session)
         {
             lock (_roomLock)
             {
-                Room? room = session.Room;
-                if (room == null) return;
+                if (session.Room == null) return;
 
-                bool wasHost = room.Host == session;
-                room.Players.Remove(session);
-                session.Room = null;
-                Console.WriteLine($"[방 {room.Id}] {session.Nickname} 퇴장 ({room.Players.Count}명)");
-
-                if (room.Players.Count == 0)
-                {
-                    _rooms.Remove(room);
-                    SendRoomChanged(room);
-                    return;
-                }
-
-                bool stopped = room.Started && room.Players.Count < Room.MIN_PLAYERS;
-                if (stopped)
-                {
-                    room.Started = false;
-                    foreach (var p in room.Players) p.IsReady = false;
-                    Console.WriteLine($"[방 {room.Id}] 인원 부족 — 대기 상태로 돌아갑니다");
-                }
-
-                SendRoomChanged(room);
-                SendSystem(room, $"{session.Nickname}님이 나갔습니다.");
-                if (wasHost) SendSystem(room, $"{room.Host.Nickname}님이 방장이 되었습니다.");
-                if (stopped) SendSystem(room, "인원이 부족해 게임을 멈췄습니다.");
+                if (session.Room.Started) SendSystem(session, "게임 중에는 방을 나갈 수 없습니다.");
+                else                      RemoveFromRoom(session);
             }
+        }
+
+        /// <summary>방에서 빼기 — Z 로 나갔거나 연결이 끊겼을 때 (_roomLock 안에서 부릅니다)</summary>
+        private void RemoveFromRoom(ClientSession session)
+        {
+            Room? room = session.Room;
+            if (room == null) return;
+
+            if (room.Started)
+            {
+                AbortGame(room, session);
+                return;
+            }
+
+            bool wasHost = room.Host == session;
+            room.Players.Remove(session);
+            session.Room = null;
+            Console.WriteLine($"[방 {room.Id}] {session.Nickname} 퇴장 ({room.Players.Count}명)");
+
+            if (room.Players.Count == 0)
+            {
+                _rooms.Remove(room);
+                SendRoomChanged(room);
+                return;
+            }
+
+            SendRoomChanged(room);
+            SendSystem(room, $"{session.Nickname}님이 나갔습니다.");
+            if (wasHost) SendSystem(room, $"{room.Host.Nickname}님이 방장이 되었습니다.");
+        }
+
+        /// <summary>게임 중 한 명이라도 끊기면 게임을 끝내고 방을 없앱니다 — 남은 사람은 전부 로비로</summary>
+        private void AbortGame(Room room, ClientSession left)
+        {
+            Console.WriteLine($"[방 {room.Id}] {left.Nickname} 접속 끊김 — 게임 강제 종료");
+
+            var players = room.Players.ToList();
+            _rooms.Remove(room);
+            room.Players.Clear();
+            foreach (var p in players)
+            {
+                p.Room    = null;
+                p.IsReady = false;
+            }
+
+            SendRoomChanged(room);      // 이제 로비 사람이라 방 목록을 받습니다
+            foreach (var p in players)
+                if (p != left) SendSystem(p, $"{left.Nickname}님의 접속이 끊겨 게임이 종료되었습니다. 로비로 돌아왔습니다.");
         }
 
         /// <summary>R 키 — 방장은 게임 시작, 나머지는 준비 / 준비 취소</summary>
@@ -540,24 +574,9 @@ namespace BattleArenaServer
             return session;
         }
 
-        // ═══════════════════════════════════════
-        // [8주차] 계정 중복 접속 막기
-        //
-        //   DB id → 접속 번호
-        //   TryAdd 는 "없으면 넣기" 를 한 번에 합니다.
-        //   두 명이 동시에 같은 계정으로 들어와도 한 명만 성공합니다.
-        // ═══════════════════════════════════════
-        private readonly ConcurrentDictionary<int, int> _accounts = new();
-
-        public bool TryClaimAccount(int dbPlayerId, int playerId)
-            => _accounts.TryAdd(dbPlayerId, playerId);
-
-        public void ReleaseAccount(int dbPlayerId, int playerId)
-            => _accounts.TryRemove(new System.Collections.Generic.KeyValuePair<int, int>(dbPlayerId, playerId));
-
         /// <summary>[9주차] DB id 로 접속 중인 세션 찾기 (없으면 null)</summary>
         public ClientSession? FindSessionByDbId(int dbPlayerId)
-            => _accounts.TryGetValue(dbPlayerId, out int playerId) ? FindSession(playerId) : null;
+            => _sessions.Values.FirstOrDefault(s => s.IsLoggedIn && s.DbPlayerId == dbPlayerId);
 
         /// <summary>현재 접속 중인 세션 전체</summary>
         public System.Collections.Generic.List<ClientSession> GetSessions()

@@ -61,7 +61,7 @@ INSERT INTO card_types (fruit_id, fruit_count, copies) VALUES
 
 
 -- ── 6. 샘플 플레이어 (wins 는 0 → 판 수 = wins 합계 검산이 맞게) ──
-INSERT INTO players (nickname) VALUES ('A'), ('B'), ('C');
+INSERT INTO players (nickname) VALUES ('A'), ('B'), ('C'), ('D'), ('E');
 
 
 -- ── 7. 게임 서버 전용 계정 ─────────────────────────────────
