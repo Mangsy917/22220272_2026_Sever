@@ -22,62 +22,6 @@ namespace BattleArenaServer
         public Room? Room       { get; set; }      // null 이면 로비
         public bool  IsReady    { get; set; }
 
-        // ── 5주차 추가 : 위치 정보 ──
-        public int X { get; set; }
-        public int Y { get; set; }
-
-        /// <summary>
-        /// 이 플레이어의 UDP 주소
-        ///
-        /// TCP 소켓과 UDP 주소는 별개입니다.
-        /// 클라이언트가 UDP로 첫 MOVE 패킷을 보내면 그때 채워집니다.
-        /// </summary>
-        public System.Net.EndPoint? UdpEndPoint { get; set; }
-
-        /// <summary>
-        /// 마지막으로 받은 시퀀스 번호
-        ///
-        /// UDP는 순서를 보장하지 않아서
-        /// 이것보다 작은 번호가 오면 오래된 패킷이므로 버립니다.
-        /// </summary>
-        public int LastSeq { get; set; }
-
-        /// <summary>
-        /// 마지막으로 "실제로 반영한" 시퀀스 번호 (6주차 추가)
-        ///
-        /// LastSeq 와 헷갈리기 쉬운데 역할이 다릅니다.
-        ///
-        ///   LastSeq   받아본 중 가장 큰 번호   — 중복·역순 패킷을 걸러내는 용도
-        ///   AckSeq    걸음에 써먹은 번호       — 클라이언트에게 돌려주는 영수증
-        ///
-        /// 입력은 줄에 쌓여 있다가 틱마다 하나씩 쓰이므로
-        /// 보통 AckSeq 가 LastSeq 보다 몇 개 뒤처져 있습니다.
-        ///
-        /// 이 값을 STATE 로 보내주면 클라이언트가
-        /// "서버는 내 152번까지 처리했다" 를 알고
-        /// 그 이후 입력만 다시 적용해 자기 예측을 맞춥니다.
-        /// </summary>
-        public int AckSeq { get; set; }
-
-        /// <summary>
-        /// 다음 걸음이 가능해지는 틱 (6주차 추가)
-        ///
-        /// 걸음을 옮길 때마다 "지금 틱 + STEP_TICKS" 로 밀어둡니다.
-        /// 그 틱이 되기 전에는 입력이 쌓여 있어도 움직이지 않습니다.
-        ///
-        /// 이 한 줄이 속도핵을 막습니다.
-        /// 클라이언트가 초당 300번 보내도 걸음 수는 서버가 셉니다.
-        /// </summary>
-        public long NextStepTick { get; set; }
-
-        /// <summary>
-        /// 모은 아이템 개수 (6주차 추가)
-        ///
-        /// 이 값도 서버만 바꿉니다.
-        /// 클라이언트는 결과를 받아서 보여주기만 합니다.
-        /// </summary>
-        public int Score { get; set; }
-
         // ── 8주차 추가 ──
 
         /// <summary>
@@ -92,10 +36,6 @@ namespace BattleArenaServer
         /// 0 이면 DB 없이 들어온 손님입니다. 결과가 저장되지 않습니다.
         /// </summary>
         public int DbPlayerId { get; set; }
-
-        /// <summary>이번 판에 먹은 코인 · 보석 개수</summary>
-        public int Coins { get; set; }
-        public int Gems  { get; set; }
 
         /// <summary>닉네임 최대 길이 — players.nickname VARCHAR(20) 과 같아야 합니다</summary>
         public const int MAX_NICKNAME = 20;
@@ -163,6 +103,10 @@ namespace BattleArenaServer
                     GameServer.Instance.ReadyOrStart(this);
                     break;
 
+                case PacketType.FLIP:
+                    GameServer.Instance.Flip(this);
+                    break;
+
                 case PacketType.ROOM_CREATE:
                     GameServer.Instance.CreateRoom(this);
                     break;
@@ -193,7 +137,7 @@ namespace BattleArenaServer
         ///   여기서는 await 로 DB 를 기다려도 됩니다.
         ///   이 함수는 "이 사람 전용" 수신 루프에서 돌기 때문에
         ///   기다리는 동안 멈추는 건 이 사람의 로그인뿐입니다.
-        ///   게임 루프(GameLoop)는 계속 돕니다.
+        ///   다른 사람의 게임은 계속 돕니다.
         /// </summary>
         private async Task HandleLoginAsync(string json)
         {

@@ -29,12 +29,8 @@ namespace BattleArenaServer
         public const int ROOM_STATE     = 57;
         public const int LOGOUT_RESULT  = 58;
 
-        // ── 배틀아레나 : GameLoop · SaveQueue 를 할리갈리로 바꿀 때 같이 지웁니다 ──
-        public const int CHAT_ECHO   = 12;
-        public const int TAKEN       = 30;
-        public const int SCORE       = 31;
-        public const int ROUND_START = 40;
-        public const int ROUND_END   = 41;
+        // ── 배틀아레나 : SaveQueue 를 할리갈리로 바꿀 때 같이 지웁니다 ──
+        public const int CHAT_ECHO = 12;
     }
 
     // ═══════════════════════════════════════
@@ -194,11 +190,12 @@ namespace BattleArenaServer
         public int    Count    { get; set; }
     }
 
-    /// <summary>모든 사람의 남은 카드 수</summary>
+    /// <summary>모든 사람의 남은 카드 수와 지금 차례 — 게임을 시작할 때와 카드를 뒤집을 때마다 보냅니다</summary>
     public class CardCountsPacket
     {
-        public int               Type    { get; set; } = PacketType.CARD_COUNTS;
-        public List<PlayerCards> Players { get; set; } = new List<PlayerCards>();
+        public int               Type         { get; set; } = PacketType.CARD_COUNTS;
+        public int               TurnPlayerId { get; set; }          // 지금 차례인 사람
+        public List<PlayerCards> Players      { get; set; } = new List<PlayerCards>();   // 차례 순서
     }
 
     /// <summary>게임 결과 — 이 패킷을 받으면 게임이 끝난 것입니다 (게임 종료 알림을 겸함)</summary>
@@ -212,52 +209,14 @@ namespace BattleArenaServer
 
     // ═══════════════════════════════════════
     // 배틀아레나 — 지금은 실행되지 않습니다
-    //   GameLoop · UdpServer · SaveQueue 가 아직 참조해서 남겨 둡니다.
-    //   그 파일들을 할리갈리로 바꿀 때 같이 지웁니다.
+    //   SaveQueue 가 아직 참조해서 남겨 둡니다.
+    //   그 파일을 할리갈리로 바꿀 때 같이 지웁니다.
     // ═══════════════════════════════════════
-
-    public static class UdpPacket
-    {
-        public const string MOVE  = "MOVE";
-        public const string STATE = "STATE";
-        public const string ITEMS = "ITEMS";
-    }
 
     public class ChatEchoPacket
     {
         public int    Type     { get; set; } = PacketType.CHAT_ECHO;
         public string Nickname { get; set; } = "";
         public string Message  { get; set; } = "";
-    }
-
-    public class TakenPacket
-    {
-        public int    Type     { get; set; } = PacketType.TAKEN;
-        public int    ItemId   { get; set; }
-        public int    PlayerId { get; set; }
-        public string Nickname { get; set; } = "";
-        public int    ItemType { get; set; }
-        public int    Points   { get; set; }
-    }
-
-    public class ScorePacket
-    {
-        public int    Type  { get; set; } = PacketType.SCORE;
-        public string Board { get; set; } = "";
-    }
-
-    public class RoundStartPacket
-    {
-        public int Type    { get; set; } = PacketType.ROUND_START;
-        public int RoundNo { get; set; }
-        public int Seconds { get; set; }
-    }
-
-    public class RoundEndPacket
-    {
-        public int    Type      { get; set; } = PacketType.ROUND_END;
-        public int    RoundNo   { get; set; }
-        public string Board     { get; set; } = "";
-        public int    NextInSec { get; set; }
     }
 }

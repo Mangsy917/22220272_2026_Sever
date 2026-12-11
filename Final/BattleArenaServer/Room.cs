@@ -14,7 +14,11 @@ namespace BattleArenaServer
         public const int MAX_PLAYERS = 4;
 
         public int  Id      { get; }
-        public bool Started { get; set; }
+        public bool Started => Game != null;
+
+        /// <summary>진행 중인 게임 (대기실이면 null)</summary>
+        public CardGame? Game { get; set; }
+
         public List<ClientSession> Players { get; } = new List<ClientSession>();
 
         public ClientSession Host => Players[0];

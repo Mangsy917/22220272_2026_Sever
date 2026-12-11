@@ -38,6 +38,9 @@ namespace BattleArenaServer
         private readonly List<Room> _rooms = new List<Room>();
         private int _nextRoomId = 0;
 
+        /// <summary>카드 한 벌 — 서버 시작 때 DB 에서 만들고, 그 뒤로는 읽기만 합니다</summary>
+        private List<Card> _deck = new List<Card>();
+
         // 접속 중인 클라이언트 목록
         // ConcurrentDictionary : 여러 쓰레드가 동시에 접근해도 안전한 사전
         private readonly ConcurrentDictionary<int, ClientSession> _sessions = new();
@@ -69,8 +72,8 @@ namespace BattleArenaServer
             //   포트를 잡은 뒤에 해야 합니다. 서버를 실수로 두 번 켰을 때,
             //   포트를 못 잡고 꺼질 서버가 hg:online 을 지우면 안 됩니다.
 
-            // 아이디 확인 (MariaDB)
-            await Db.CheckAsync();
+            // 아이디 확인 · 카드 덱 (MariaDB)
+            if (await Db.CheckAsync()) await LoadDeckAsync();
 
             // 중복 로그인 확인 (Redis) — 꺼져 있어도 서버는 뜨고, 그동안은 서버 메모리로 확인합니다
             RedisCache.Reconnected += () => _ = OnlineUsers.SyncAsync("재연결");
@@ -102,6 +105,21 @@ namespace BattleArenaServer
 
                 // 이 클라이언트 전용 처리를 시작 (기다리지 않고 바로 다음 접속 받으러 감)
                 _ = session.RunAsync();
+            }
+        }
+
+        /// <summary>실패해도 서버는 뜹니다. 대신 게임을 시작할 수 없습니다 (ReadyOrStart)</summary>
+        private async Task LoadDeckAsync()
+        {
+            try
+            {
+                _deck = await CardRepository.LoadDeckAsync();
+                Console.WriteLine($"[카드] 덱 {_deck.Count}장 — " + string.Join(" · ",
+                    _deck.GroupBy(c => c.Symbol).Select(g => $"{g.Key} {g.Count()}장")));
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[카드] 카드를 읽지 못했습니다 : {ex.Message}");
             }
         }
 
@@ -182,7 +200,7 @@ namespace BattleArenaServer
 
                     case "who":
                         foreach (var s in GetSessions())
-                            Console.WriteLine($"  접속번호 {s.PlayerId,3} · DB id {s.DbPlayerId,4} · {s.Nickname} · {s.Score}점");
+                            Console.WriteLine($"  접속번호 {s.PlayerId,3} · DB id {s.DbPlayerId,4} · {s.Nickname}");
                         break;
 
                     case "":
@@ -511,10 +529,49 @@ namespace BattleArenaServer
                     return;
                 }
 
-                room.Started = true;
-                Console.WriteLine($"[방 {room.Id}] 게임 시작 — {string.Join(", ", room.Players.Select(p => p.Nickname))}");
+                if (_deck.Count == 0)
+                {
+                    SendSystem(session, "서버가 카드를 읽지 못해 시작할 수 없습니다. DB 를 확인하고 서버를 다시 켜 주세요.");
+                    return;
+                }
+
+                var game = new CardGame(_deck, room.Players.Select(p => p.PlayerId));
+                room.Game = game;
+
+                string deal = $"한 사람에 {game.CountOf(session.PlayerId)}장" + (game.Excluded > 0 ? $", 남은 {game.Excluded}장은 제외" : "");
+                Console.WriteLine($"[방 {room.Id}] 게임 시작 — {string.Join(", ", room.Players.Select(p => p.Nickname))} ({deal})");
                 SendRoomChanged(room);
-                SendSystem(room, "게임을 시작합니다!");
+                SendCardCounts(room, game);
+                SendSystem(room, $"게임을 시작합니다! ({deal})");
+            }
+        }
+
+        // ═══════════════════════════════════════
+        // 게임
+        // ═══════════════════════════════════════
+        /// <summary>Space 키 — 자기 차례가 아니면 아무 답도 하지 않습니다</summary>
+        public void Flip(ClientSession session)
+        {
+            lock (_roomLock)
+            {
+                Room? room = session.Room;
+                CardGame? game = room?.Game;
+                Card? card = game?.Flip(session.PlayerId);
+                if (card == null) return;
+
+                Console.WriteLine($"[방 {room!.Id}] {session.Nickname} 뒤집기 {card.Symbol} {card.Count}개 (남은 {game!.CountOf(session.PlayerId)}장)");
+
+                var open = new CardOpenPacket
+                {
+                    PlayerId = session.PlayerId,
+                    Nickname = session.Nickname,
+                    FruitId  = card.FruitId,
+                    Count    = card.Count,
+                    Symbol   = card.Symbol,
+                    Color    = card.Color,
+                };
+                foreach (var p in room.Players) _ = p.SendAsync(open);
+                SendCardCounts(room, game);
             }
         }
 
@@ -543,6 +600,22 @@ namespace BattleArenaServer
                 if (s.IsLoggedIn && s.Room == null) _ = s.SendAsync(list);
         }
 
+        /// <summary>남은 카드 수와 지금 차례 — 차례 순서대로 담습니다</summary>
+        private static void SendCardCounts(Room room, CardGame game)
+        {
+            var counts = new CardCountsPacket
+            {
+                TurnPlayerId = game.CurrentPlayerId,
+                Players      = game.Order.Select(id => new PlayerCards
+                {
+                    PlayerId = id,
+                    Nickname = room.Players.First(p => p.PlayerId == id).Nickname,
+                    Count    = game.CountOf(id),
+                }).ToList(),
+            };
+            foreach (var p in room.Players) _ = p.SendAsync(counts);
+        }
+
         private RoomListPacket MakeRoomList() => new RoomListPacket
         {
             Rooms = _rooms.Select(r => new RoomInfo
@@ -564,15 +637,8 @@ namespace BattleArenaServer
         }
 
         // ═══════════════════════════════════════
-        // [5주차 추가] UDP 서버가 쓰는 조회 함수
+        // 조회
         // ═══════════════════════════════════════
-
-        /// <summary>플레이어 ID로 세션 찾기</summary>
-        public ClientSession? FindSession(int playerId)
-        {
-            _sessions.TryGetValue(playerId, out ClientSession? session);
-            return session;
-        }
 
         /// <summary>[9주차] DB id 로 접속 중인 세션 찾기 (없으면 null)</summary>
         public ClientSession? FindSessionByDbId(int dbPlayerId)
@@ -582,18 +648,6 @@ namespace BattleArenaServer
         public System.Collections.Generic.List<ClientSession> GetSessions()
         {
             return new System.Collections.Generic.List<ClientSession>(_sessions.Values);
-        }
-
-        // ═══════════════════════════════════════
-        // 브로드캐스트 — 로그인한 모든 사람에게 전송
-        // ═══════════════════════════════════════
-        public void Broadcast(object packet, int exceptPlayerId = -1)
-        {
-            foreach (var pair in _sessions)
-            {
-                if (pair.Key == exceptPlayerId || !pair.Value.IsLoggedIn) continue;
-                _ = pair.Value.SendAsync(packet);
-            }
         }
 
         // ═══════════════════════════════════════

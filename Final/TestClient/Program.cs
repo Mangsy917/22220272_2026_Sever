@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -41,6 +42,8 @@ namespace TestClient
         private static List<RoomInfo>  _rooms = new List<RoomInfo>();
         private static int             _selectedRoomId;
         private static RoomStatePacket _room = new RoomStatePacket();
+        private static CardCountsPacket _cards = new CardCountsPacket();                    // 남은 카드 수 · 차례
+        private static readonly Dictionary<int, CardOpenPacket> _opened = new();            // 사람마다 맨 위에 공개된 카드
         private static readonly Queue<(string text, ConsoleColor color)> _log = new();
 
         private static Socket _tcp = null!;
@@ -151,7 +154,7 @@ namespace TestClient
                 {
                     switch (key)
                     {
-                        case ConsoleKey.Spacebar: AddLog("카드 뒤집기는 아직 만들지 않았습니다.", ConsoleColor.DarkGray); break;
+                        case ConsoleKey.Spacebar: await SendAsync(new FlipPacket()); break;      // 내 차례인지는 서버가 봅니다
                         case ConsoleKey.Enter:    AddLog("벨은 아직 만들지 않았습니다.", ConsoleColor.DarkGray); break;
                     }
                 }
@@ -249,7 +252,23 @@ namespace TestClient
                     lock (_consoleLock)
                     {
                         _room = state;
+                        _cards = new CardCountsPacket();      // 지난 판의 카드는 남기지 않습니다
+                        _opened.Clear();
                         ShowScreen(state.Started ? Screen.Game : Screen.Room);
+                    }
+                    break;
+
+                case PacketType.CARD_OPEN:
+                    var open = JsonConvert.DeserializeObject<CardOpenPacket>(json)!;
+                    lock (_consoleLock) { _opened[open.PlayerId] = open; }      // 바로 뒤에 오는 CARD_COUNTS 가 그립니다
+                    break;
+
+                case PacketType.CARD_COUNTS:
+                    var cards = JsonConvert.DeserializeObject<CardCountsPacket>(json)!;
+                    lock (_consoleLock)
+                    {
+                        _cards = cards;
+                        Render();
                     }
                     break;
 
@@ -288,8 +307,9 @@ namespace TestClient
 
                 Console.CursorVisible = false;
                 Console.Clear();
-                if (_screen == Screen.Lobby) RenderLobby();
-                else                         RenderRoom();
+                if      (_screen == Screen.Lobby) RenderLobby();
+                else if (_screen == Screen.Room)  RenderRoom();
+                else                              RenderGame();
 
                 Print("────────────────────────────────", ConsoleColor.DarkGray);
                 foreach (var (text, color) in _log) Print(text, color);
@@ -316,27 +336,44 @@ namespace TestClient
             RoomPlayer? me = _room.Players.Find(p => p.PlayerId == _myId);
             string readyKey = me?.IsHost == true ? "게임 시작" : me?.IsReady == true ? "준비 취소" : "준비";
 
-            Print($"═══════════ {_room.RoomId}번 방 {(_room.Started ? "게임 중" : "대기실")} ═══════════", ConsoleColor.Cyan);
-            if (_room.Started)
-            {
-                PrintKeys("게임 조작", "Space 카드 뒤집기 · Enter 벨");
-                Print("  게임 중에는 나갈 수 없습니다. 한 명이라도 접속이 끊기면 모두 로비로 돌아갑니다.", ConsoleColor.DarkGray);
-            }
-            else PrintKeys("대기실 조작", $"R {readyKey} · Z 방 나가기 · Q 종료");
+            Print($"═══════════ {_room.RoomId}번 방 대기실 ═══════════", ConsoleColor.Cyan);
+            PrintKeys("대기실 조작", $"R {readyKey} · Z 방 나가기 · Q 종료");
             Print($"  현재 인원 {_room.Players.Count}/{_room.MaxPlayers}명");
 
             foreach (RoomPlayer p in _room.Players)
             {
-                // 준비 표시는 대기실에서만 의미가 있습니다
-                if (_room.Started)
-                {
-                    Print($"  {p.Nickname}{(p.PlayerId == _myId ? " (나)" : "")}");
-                    continue;
-                }
-
                 string mark = p.IsHost ? "[방장]" : p.IsReady ? "[준비]" : "[대기]";
                 ConsoleColor color = p.IsHost ? ConsoleColor.Magenta : p.IsReady ? ConsoleColor.Green : ConsoleColor.Gray;
                 Print($"  {mark} {p.Nickname}{(p.PlayerId == _myId ? " (나)" : "")}", color);
+            }
+        }
+
+        private static void RenderGame()
+        {
+            Print($"═══════════ {_room.RoomId}번 방 게임 중 ═══════════", ConsoleColor.Cyan);
+            PrintKeys("게임 조작", "Space 카드 뒤집기 (내 차례일 때) · Enter 벨");
+            Print("  게임 중에는 나갈 수 없습니다. 한 명이라도 접속이 끊기면 모두 로비로 돌아갑니다.", ConsoleColor.DarkGray);
+
+            PlayerCards? turn = _cards.Players.Find(p => p.PlayerId == _cards.TurnPlayerId);
+            if (turn == null) return;      // 아직 CARD_COUNTS 가 오기 전
+
+            bool mine = turn.PlayerId == _myId;
+            Print($"  지금 차례 : {turn.Nickname}{(mine ? " (나)" : "")}", mine ? ConsoleColor.Yellow : ConsoleColor.White);
+            Print("");
+
+            foreach (PlayerCards p in _cards.Players)
+            {
+                bool   now  = p == turn;
+                string name = p.Nickname + (p.PlayerId == _myId ? " (나)" : "");
+                Console.ForegroundColor = now ? ConsoleColor.White : ConsoleColor.Gray;
+                Console.Write($"{(now ? " >" : "  ")} {name}  남은 카드 {p.Count,2}장   ");
+
+                // 기호와 색은 서버가 DB 에서 읽어 보낸 값 그대로입니다
+                if (_opened.TryGetValue(p.PlayerId, out CardOpenPacket? card))
+                    Print(string.Join(" ", Enumerable.Repeat(card.Symbol, card.Count)),
+                          Enum.TryParse(card.Color, out ConsoleColor color) ? color : ConsoleColor.White);
+                else
+                    Print("-", ConsoleColor.DarkGray);
             }
         }
 
